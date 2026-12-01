@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nano-pm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-12 23:22+0100\n"
+"POT-Creation-Date: 2026-12-01 22:35+0100\n"
 "PO-Revision-Date: 2026-05-30 13:00+0200\n"
 "Last-Translator: nano-pm\n"
 "Language-Team: German\n"
@@ -405,11 +405,11 @@ msgstr "Tags"
 msgid "Teams"
 msgstr "Teams"
 
-#: data/models/activity.py:168 interfaces/web/teams_notifications.py:30
+#: data/models/activity.py:168 interfaces/web/teams_notifications.py:31
 msgid "Microsoft Teams webhook URL"
 msgstr "Microsoft-Teams-Webhook-URL"
 
-#: data/models/activity.py:169 interfaces/web/teams_notifications.py:23
+#: data/models/activity.py:169 interfaces/web/teams_notifications.py:24
 msgid "Notify for"
 msgstr "Benachrichtigen bei"
 
@@ -476,7 +476,7 @@ msgid "In progress"
 msgstr "In Bearbeitung"
 
 #: data/models/gitlab.py:72 data/models/task.py:10
-#: templates/components/screens/gantt/chart.html:72
+#: templates/components/screens/gantt/project-group.html:30
 msgid "Done"
 msgstr "Erledigt"
 
@@ -894,31 +894,31 @@ msgstr "Profil gespeichert."
 msgid "Password changed."
 msgstr "Passwort geändert."
 
-#: interfaces/web/project_workspace.py:109
+#: interfaces/web/project_workspace.py:118
 msgid "Edit project"
 msgstr "Projekt bearbeiten"
 
-#: interfaces/web/project_workspace.py:109
+#: interfaces/web/project_workspace.py:118
 msgid "Save project"
 msgstr "Projekt speichern"
 
-#: interfaces/web/project_workspace.py:113
+#: interfaces/web/project_workspace.py:122
 msgid "All entries"
 msgstr "Alle Einträge"
 
-#: interfaces/web/project_workspace.py:113
+#: interfaces/web/project_workspace.py:122
 msgid "Decisions"
 msgstr "Entscheidungen"
 
-#: interfaces/web/project_workspace.py:113
+#: interfaces/web/project_workspace.py:122
 msgid "Questions"
 msgstr "Fragen"
 
-#: interfaces/web/project_workspace.py:113
+#: interfaces/web/project_workspace.py:122
 msgid "Updates"
 msgstr "Neuigkeiten"
 
-#: interfaces/web/project_workspace.py:147 interfaces/web/projects.py:221
+#: interfaces/web/project_workspace.py:156 interfaces/web/projects.py:221
 msgid ""
 "Another active project already collects this GitLab prefix. Disable "
 "collection or change its prefix before reopening."
@@ -927,7 +927,7 @@ msgstr ""
 "Deaktiviere das Sammeln oder ändere das Präfix, bevor du das Projekt wieder "
 "öffnest."
 
-#: interfaces/web/project_workspace.py:171
+#: interfaces/web/project_workspace.py:180
 #, python-format
 msgid "Now in %(phase)s. All saved."
 msgstr "Neue Phase: %(phase)s. Alles gespeichert."
@@ -967,7 +967,7 @@ msgstr "Aufgabe bearbeiten"
 msgid "Save task"
 msgstr "Aufgabe speichern"
 
-#: interfaces/web/teams_notifications.py:32
+#: interfaces/web/teams_notifications.py:33
 msgid ""
 "Paste the URL from your Teams Workflow. Treat it like a password; saved URLs "
 "are never displayed."
@@ -1041,6 +1041,10 @@ msgid "Integrations"
 msgstr "Integrationen"
 
 #: interfaces/web/workspaces.py:39
+msgid "Teams notifications"
+msgstr "Teams-Benachrichtigungen"
+
+#: interfaces/web/workspaces.py:40
 #: templates/components/screens/workspaces/settings-sharing.html:10
 msgid "Roadmap"
 msgstr "Roadmap"
@@ -1140,12 +1144,12 @@ msgctxt "Gantt axis day abbreviation"
 msgid "Sun"
 msgstr "So"
 
-#: readers/chart_view.py:237
+#: readers/chart_view.py:248
 msgctxt "Gantt axis ISO week prefix"
 msgid "W"
 msgstr "KW"
 
-#: readers/chart_view.py:638
+#: readers/chart_view.py:643
 msgid "Unassigned"
 msgstr "Nicht zugewiesen"
 
@@ -1295,7 +1299,7 @@ msgid "Assistant connections"
 msgstr "Assistenten-Verbindungen"
 
 #: templates/accounts/mcp-connections.html:5
-#: templates/components/layouts/app-shell.html:100
+#: templates/components/layouts/app-shell.html:85
 #: templates/components/screens/profile/index.html:5
 #: templates/components/screens/profile/password.html:4
 #: templates/components/screens/workload/index.html:4
@@ -1331,6 +1335,7 @@ msgstr "Keine Assistenten-Verbindungen."
 
 #: templates/components/detail-editor.html:43
 #: templates/components/detail-editor.html:46
+#: templates/components/layouts/app-shell.html:107
 #: templates/components/screens/gantt/milestone-popover.html:67
 #: templates/components/screens/gantt/project-popover.html:123
 #: templates/components/screens/gantt/task-popover.html:120
@@ -1338,9 +1343,8 @@ msgstr "Keine Assistenten-Verbindungen."
 #: templates/components/screens/projects/index.html:29
 #: templates/components/screens/projects/journal-edit.html:17
 #: templates/components/screens/projects/journal-reply-composer.html:15
-#: templates/components/screens/teams/settings.html:99
+#: templates/components/screens/teams/settings.html:95
 #: templates/public/roadmap.html:170
-#: templates/components/layouts/app-shell.html:112
 msgid "Cancel"
 msgstr "Abbrechen"
 
@@ -1361,125 +1365,117 @@ msgstr "Arbeitsbereich wechseln"
 msgid "Workspaces"
 msgstr "Arbeitsbereiche"
 
-#: templates/components/layouts/app-shell.html:109
-#: templates/components/screens/workspaces/settings-general.html:5
-msgid "Workspace name"
-msgstr "Arbeitsbereichsname"
-
-#: templates/components/screens/workspaces/settings-general.html:8
-msgid "Rename"
-msgstr "Umbenennen"
-
 #: templates/components/layouts/app-shell.html:37
-#: templates/components/layouts/app-shell.html:106
+#: templates/components/layouts/app-shell.html:101
 msgid "Create new workspace"
 msgstr "Neuen Arbeitsbereich erstellen"
 
-#: templates/components/layouts/app-shell.html:113
-msgid "Create"
-msgstr "Erstellen"
-
-#: templates/components/layouts/app-shell.html:54
+#: templates/components/layouts/app-shell.html:44
 #: templates/components/screens/profile/index.html:4
 #: templates/public/roadmap.html:31
 msgid "Projects"
 msgstr "Projekte"
 
-#: templates/components/layouts/app-shell.html:57
+#: templates/components/layouts/app-shell.html:47
 msgid "Resources"
 msgstr "Ressourcen"
 
-#: templates/components/layouts/app-shell.html:60
+#: templates/components/layouts/app-shell.html:50
 #: templates/components/screens/people/index.html:8
 #: templates/components/screens/people/people-content.html:18
 msgid "People"
 msgstr "Personen"
 
-#: interfaces/web/workspaces.py:39
-msgid "Teams notifications"
-msgstr "Teams-Benachrichtigungen"
-
-#: templates/components/layouts/app-shell.html:71
+#: templates/components/layouts/app-shell.html:56
 #: templates/components/screens/activity/index.html:9
 msgid "Activity"
 msgstr "Aktivität"
 
-#: templates/components/layouts/app-shell.html:74
+#: templates/components/layouts/app-shell.html:59
 msgid "My Profile"
 msgstr "Mein Profil"
 
-#: templates/components/layouts/app-shell.html:82
-#: templates/components/layouts/app-shell.html:84
-#: templates/components/layouts/app-shell.html:85
+#: templates/components/layouts/app-shell.html:67
+#: templates/components/layouts/app-shell.html:69
+#: templates/components/layouts/app-shell.html:70
 msgid "Switch to dark mode"
 msgstr "In den Dunkelmodus wechseln"
 
-#: templates/components/layouts/app-shell.html:83
+#: templates/components/layouts/app-shell.html:68
 msgid "Switch to light mode"
 msgstr "In den Hellmodus wechseln"
 
-#: templates/components/layouts/app-shell.html:88
+#: templates/components/layouts/app-shell.html:73
 msgid "Theme"
 msgstr "Design"
 
-#: templates/components/layouts/app-shell.html:103
+#: templates/components/layouts/app-shell.html:88
 msgid "Sign out"
 msgstr "Abmelden"
 
-#: templates/components/layouts/app-shell.html:118
+#: templates/components/layouts/app-shell.html:104
+#: templates/components/screens/workspaces/settings-general.html:5
+msgid "Workspace name"
+msgstr "Arbeitsbereichsname"
+
+#: templates/components/layouts/app-shell.html:108
+msgid "Create"
+msgstr "Erstellen"
+
+#: templates/components/layouts/app-shell.html:119
 #: templates/components/screens/workload/checkin.html:7
 #: templates/public/roadmap.html:181
 msgid "Close"
 msgstr "Schließen"
 
-#: templates/components/layouts/app-shell.html:136
+#: templates/components/layouts/app-shell.html:137
 msgid "Why is this milestone moving?"
 msgstr "Warum wird dieser Meilenstein verschoben?"
 
-#: templates/components/layouts/app-shell.html:147
+#: templates/components/layouts/app-shell.html:148
 #: templates/components/screens/activity/index.html:36
 #: templates/components/screens/activity/index.html:49
 #: templates/components/screens/gantt/milestone-history.html:15
 msgid "Reason"
 msgstr "Begründung"
 
-#: templates/components/layouts/app-shell.html:147
+#: templates/components/layouts/app-shell.html:148
 msgid "(optional)"
 msgstr "(optional)"
 
-#: templates/components/layouts/app-shell.html:153
+#: templates/components/layouts/app-shell.html:154
 msgid "Briefly explain what changed…"
 msgstr "Kurz erklären, was sich geändert hat…"
 
-#: templates/components/layouts/app-shell.html:157
+#: templates/components/layouts/app-shell.html:158
 msgid "Common reasons"
 msgstr "Häufige Gründe"
 
-#: templates/components/layouts/app-shell.html:158
+#: templates/components/layouts/app-shell.html:159
 msgid "Dependency delayed"
 msgstr "Abhängigkeit verzögert"
 
-#: templates/components/layouts/app-shell.html:159
+#: templates/components/layouts/app-shell.html:160
 msgid "Scope changed"
 msgstr "Umfang geändert"
 
-#: templates/components/layouts/app-shell.html:160
+#: templates/components/layouts/app-shell.html:161
 msgid "Resource availability"
 msgstr "Ressourcenverfügbarkeit"
 
-#: templates/components/layouts/app-shell.html:161
+#: templates/components/layouts/app-shell.html:162
 msgid "External commitment"
 msgstr "Externe Verpflichtung"
 
-#: templates/components/layouts/app-shell.html:162
+#: templates/components/layouts/app-shell.html:163
 msgid "Waiting for feedback"
 msgstr "Rückmeldung ausstehend"
 
-#: templates/components/layouts/app-shell.html:166
+#: templates/components/layouts/app-shell.html:167
 msgid "Keep original date"
 msgstr "Ursprüngliches Datum behalten"
 
-#: templates/components/layouts/app-shell.html:167
+#: templates/components/layouts/app-shell.html:168
 msgid "Move milestone"
 msgstr "Meilenstein verschieben"
 
@@ -1529,91 +1525,53 @@ msgstr "Zurück"
 msgid "Next"
 msgstr "Weiter"
 
-#: templates/components/screens/gantt/chart.html:19
-#: templates/components/screens/gantt/chart_resource.html:19
+#: templates/components/screens/gantt/chart.html:21
+#: templates/components/screens/gantt/chart_resource.html:21
 msgid "Collapse all"
 msgstr "Alle einklappen"
 
-#: templates/components/screens/gantt/chart.html:19
-#: templates/components/screens/gantt/chart_resource.html:19
+#: templates/components/screens/gantt/chart.html:21
+#: templates/components/screens/gantt/chart_resource.html:21
 msgid "Expand all"
 msgstr "Alle ausklappen"
 
-#: templates/components/screens/gantt/chart.html:27
+#: templates/components/screens/gantt/chart.html:29
 msgid "Adjust order"
 msgstr "Reihenfolge anpassen"
 
-#: templates/components/screens/gantt/chart.html:28
+#: templates/components/screens/gantt/chart.html:30
 msgid "Finish sorting"
 msgstr "Sortieren beenden"
 
-#: templates/components/screens/gantt/chart.html:31
-#: templates/components/screens/gantt/chart_resource.html:21
+#: templates/components/screens/gantt/chart.html:33
+#: templates/components/screens/gantt/chart_resource.html:23
 msgid "timeline"
 msgstr "Zeitachse"
 
-#: templates/components/screens/gantt/chart.html:40
-#: templates/components/screens/gantt/chart.html:136
+#: templates/components/screens/gantt/chart.html:42
+#: templates/components/screens/gantt/chart.html:52
 #: templates/components/screens/projects/index.html:14
 #: templates/components/screens/projects/index.html:22
 msgid "Add Project"
 msgstr "Projekt hinzufügen"
 
-#: templates/components/screens/gantt/chart.html:53
-msgid "Drag to reorder project"
-msgstr "Ziehen, um das Projekt neu anzuordnen"
-
 #: templates/components/screens/gantt/chart.html:67
-#: templates/components/screens/gantt/chart.html:68
-msgid "No future milestone"
-msgstr "Kein zukünftiger Meilenstein"
-
-#: templates/components/screens/gantt/chart.html:76
-#: templates/components/screens/gantt/project-popover.html:14
-msgid "Open project details"
-msgstr "Projektdetails öffnen"
-
-#: templates/components/screens/gantt/chart.html:82
-msgid "Add task"
-msgstr "Aufgabe hinzufügen"
-
-#: templates/components/screens/gantt/chart.html:83
-msgid "Add a highlighted row for a new task"
-msgstr "Hervorgehobene Zeile für eine neue Aufgabe hinzufügen"
-
-#: templates/components/screens/gantt/chart.html:89
-msgid "Add milestone"
-msgstr "Meilenstein hinzufügen"
-
-#: templates/components/screens/gantt/chart.html:90
-msgid "Add milestone, then place it on the timeline"
-msgstr "Meilenstein hinzufügen und dann auf der Zeitachse platzieren"
-
-#: templates/components/screens/gantt/chart.html:99
-msgid ""
-"Choose Milestone beside the project, then place it here. Shift-click and "
-"Shift-drag are shortcuts."
-msgstr ""
-"Meilenstein neben dem Projekt auswählen und dann hier platzieren. Umschalt-"
-"Klick und Umschalt-Ziehen sind Kurzbefehle."
-
-#: templates/components/screens/gantt/chart.html:116
-#: templates/components/screens/gantt/chart_resource.html:70
-#: templates/components/screens/gantt/task-popover.html:16
-msgid "Open task details"
-msgstr "Aufgabendetails öffnen"
-
-#: templates/components/screens/gantt/chart.html:151
 msgid "Click to remove this dependency"
 msgstr "Klicken, um diese Abhängigkeit zu entfernen"
 
-#: templates/components/screens/gantt/chart.html:164
+#: templates/components/screens/gantt/chart.html:80
 msgid "No projects yet."
 msgstr "Noch keine Projekte."
 
-#: templates/components/screens/gantt/chart.html:165
+#: templates/components/screens/gantt/chart.html:81
 msgid "+ Create your first project"
 msgstr "+ Erstelle dein erstes Projekt"
+
+#: templates/components/screens/gantt/chart_resource.html:72
+#: templates/components/screens/gantt/project-group.html:74
+#: templates/components/screens/gantt/task-popover.html:16
+msgid "Open task details"
+msgstr "Aufgabendetails öffnen"
 
 #: templates/components/screens/gantt/gitlab.html:17
 msgid "Outside chart range"
@@ -1725,6 +1683,44 @@ msgstr "Löschen"
 #: templates/components/screens/workspaces/settings-sharing.html:17
 msgid "Save"
 msgstr "Speichern"
+
+#: templates/components/screens/gantt/project-group.html:11
+msgid "Drag to reorder project"
+msgstr "Ziehen, um das Projekt neu anzuordnen"
+
+#: templates/components/screens/gantt/project-group.html:25
+#: templates/components/screens/gantt/project-group.html:26
+msgid "No future milestone"
+msgstr "Kein zukünftiger Meilenstein"
+
+#: templates/components/screens/gantt/project-group.html:34
+#: templates/components/screens/gantt/project-popover.html:14
+msgid "Open project details"
+msgstr "Projektdetails öffnen"
+
+#: templates/components/screens/gantt/project-group.html:40
+msgid "Add task"
+msgstr "Aufgabe hinzufügen"
+
+#: templates/components/screens/gantt/project-group.html:41
+msgid "Add a highlighted row for a new task"
+msgstr "Hervorgehobene Zeile für eine neue Aufgabe hinzufügen"
+
+#: templates/components/screens/gantt/project-group.html:47
+msgid "Add milestone"
+msgstr "Meilenstein hinzufügen"
+
+#: templates/components/screens/gantt/project-group.html:48
+msgid "Add milestone, then place it on the timeline"
+msgstr "Meilenstein hinzufügen und dann auf der Zeitachse platzieren"
+
+#: templates/components/screens/gantt/project-group.html:57
+msgid ""
+"Choose Milestone beside the project, then place it here. Shift-click and "
+"Shift-drag are shortcuts."
+msgstr ""
+"Meilenstein neben dem Projekt auswählen und dann hier platzieren. Umschalt-"
+"Klick und Umschalt-Ziehen sind Kurzbefehle."
 
 #: templates/components/screens/gantt/project-hidden-toast.html:4
 msgid "Project created, but it’s hidden by the active team filter."
@@ -2304,21 +2300,30 @@ msgid "Search projects…"
 msgstr "Projekte suchen …"
 
 #: templates/components/screens/projects/index.html:36
-msgid "Filter by phase"
-msgstr "Nach Phase filtern"
+msgid "Filter projects by status"
+msgstr "Projekte nach Status filtern"
 
 #: templates/components/screens/projects/index.html:36
-msgid "All phases"
-msgstr "Alle Phasen"
+msgid "Active projects"
+msgstr "Aktive Projekte"
+
+#: templates/components/screens/projects/index.html:36
+msgid "Completed, parked or dropped"
+msgstr "Abgeschlossen, geparkt oder verworfen"
+
+#: templates/components/screens/projects/index.html:36
+#: templates/components/screens/projects/index.html:37
+msgid "All projects"
+msgstr "Alle Projekte"
+
+#: templates/components/screens/projects/index.html:36
+msgid "By phase"
+msgstr "Nach Phase"
 
 #: templates/components/screens/projects/index.html:36
 #: templates/components/screens/workload/overview.html:26
 msgid "Filter"
 msgstr "Filtern"
-
-#: templates/components/screens/projects/index.html:37
-msgid "All projects"
-msgstr "Alle Projekte"
 
 #: templates/components/screens/projects/index.html:38
 msgid "Space for a new possibility."
@@ -2384,19 +2389,19 @@ msgstr ""
 msgid "System"
 msgstr "System"
 
-#: templates/components/screens/projects/journal-entry.html:14
+#: templates/components/screens/projects/journal-entry.html:13
 msgid "Answered"
 msgstr "Beantwortet"
 
-#: templates/components/screens/projects/journal-entry.html:14
+#: templates/components/screens/projects/journal-entry.html:13
 msgid "Open question"
 msgstr "Offene Frage"
 
-#: templates/components/screens/projects/journal-entry.html:15
+#: templates/components/screens/projects/journal-entry.html:14
 msgid "Reopen question"
 msgstr "Frage wieder öffnen"
 
-#: templates/components/screens/projects/journal-entry.html:15
+#: templates/components/screens/projects/journal-entry.html:14
 msgid "Mark answered"
 msgstr "Als beantwortet markieren"
 
@@ -2505,44 +2510,44 @@ msgstr "Blockiert"
 msgid "No dependencies."
 msgstr "Keine Abhängigkeiten."
 
-#: templates/components/screens/teams/settings.html:7
+#: templates/components/screens/teams/settings.html:3
 msgid "Workspace channel"
 msgstr "Kanal des Arbeitsbereichs"
 
-#: templates/components/screens/teams/settings.html:11
+#: templates/components/screens/teams/settings.html:7
 msgid "Webhook configured"
 msgstr "Webhook eingerichtet"
 
-#: templates/components/screens/teams/settings.html:13
+#: templates/components/screens/teams/settings.html:9
 msgid "No webhook configured"
 msgstr "Kein Webhook eingerichtet"
 
-#: templates/components/screens/teams/settings.html:17
-#: templates/components/screens/teams/settings.html:76
+#: templates/components/screens/teams/settings.html:13
+#: templates/components/screens/teams/settings.html:72
 msgid "Set up new webhook"
 msgstr "Neuen Webhook einrichten"
 
-#: templates/components/screens/teams/settings.html:22
+#: templates/components/screens/teams/settings.html:18
 msgid "Disconnect webhook"
 msgstr "Webhook trennen"
 
-#: templates/components/screens/teams/settings.html:39
+#: templates/components/screens/teams/settings.html:35
 msgid "Save public follower settings"
 msgstr "Öffentliche Abonnements speichern"
 
-#: templates/components/screens/teams/settings.html:43
+#: templates/components/screens/teams/settings.html:39
 msgid "Notification events"
 msgstr "Benachrichtigungsereignisse"
 
-#: templates/components/screens/teams/settings.html:48
+#: templates/components/screens/teams/settings.html:44
 msgid "Save workspace notifications"
 msgstr "Arbeitsbereich-Benachrichtigungen speichern"
 
-#: templates/components/screens/teams/settings.html:52
+#: templates/components/screens/teams/settings.html:48
 msgid "Pending summaries"
 msgstr "Ausstehende Zusammenfassungen"
 
-#: templates/components/screens/teams/settings.html:53
+#: templates/components/screens/teams/settings.html:49
 msgid ""
 "One project summary is sent 15 minutes after its last milestone change. "
 "Further changes restart the timer."
@@ -2550,19 +2555,19 @@ msgstr ""
 "Eine Projektzusammenfassung wird 15 Minuten nach der letzten "
 "Meilensteinänderung gesendet. Weitere Änderungen starten die Wartezeit neu."
 
-#: templates/components/screens/teams/settings.html:56
+#: templates/components/screens/teams/settings.html:52
 msgid "Scheduled for"
 msgstr "Geplant für"
 
-#: templates/components/screens/teams/settings.html:58
+#: templates/components/screens/teams/settings.html:54
 msgid "No pending summaries."
 msgstr "Keine ausstehenden Zusammenfassungen."
 
-#: templates/components/screens/teams/settings.html:63
+#: templates/components/screens/teams/settings.html:59
 msgid "Recent deliveries"
 msgstr "Letzte Zustellungen"
 
-#: templates/components/screens/teams/settings.html:64
+#: templates/components/screens/teams/settings.html:60
 msgid ""
 "Sent means the webhook accepted the message; it does not confirm delivery in "
 "Teams. Transient failures retry automatically."
@@ -2571,17 +2576,17 @@ msgstr ""
 "Zustellung in Teams wird damit nicht bestätigt. Vorübergehende Fehler werden "
 "automatisch erneut versucht."
 
-#: templates/components/screens/teams/settings.html:69
+#: templates/components/screens/teams/settings.html:65
 msgid "No deliveries yet."
 msgstr "Noch keine Zustellungen."
 
-#: templates/components/screens/teams/settings.html:78
+#: templates/components/screens/teams/settings.html:74
 msgid "Saving a new webhook replaces the current connection."
 msgstr ""
 "Wenn du einen neuen Webhook speicherst, wird die bisherige Verbindung "
 "ersetzt."
 
-#: templates/components/screens/teams/settings.html:100
+#: templates/components/screens/teams/settings.html:96
 msgid "Save webhook"
 msgstr "Webhook speichern"
 
@@ -2961,6 +2966,10 @@ msgstr "Kategorie"
 msgid "Average share"
 msgstr "Durchschnittlicher Anteil"
 
+#: templates/components/screens/workspaces/settings-general.html:8
+msgid "Rename"
+msgstr "Umbenennen"
+
 #: templates/components/screens/workspaces/settings-general.html:19
 msgid ""
 "Reasons are optional unless the milestone requires one. Required reasons are "
@@ -3141,6 +3150,9 @@ msgid ""
 msgstr ""
 "Deine E-Mail-Adresse wird in diesem Browser für weitere Abonnements dieser "
 "Roadmap gespeichert."
+
+#~ msgid "Filter by phase"
+#~ msgstr "Nach Phase filtern"
 
 #, python-format
 #~ msgid "%(count)s reply"

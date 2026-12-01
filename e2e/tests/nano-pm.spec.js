@@ -7236,6 +7236,30 @@ print(json.dumps({'phases': list(Project.objects.order_by('id').values_list('pha
     await expect(page.getByRole('link', { name: 'A calmer onboarding', exact: true })).toHaveCount(0);
   });
 
+  test('project library shows active projects by default without knowing their phase', async ({ appPage: page }) => {
+    await mcp.db(`
+Project.objects.filter(name='API Migration').update(phase='completed', completed_at=timezone.now())
+Project.objects.filter(name='Infra hardening').update(phase='parked')
+Project.objects.filter(name='Onboarding revamp').update(phase='shaping')
+print(json.dumps(True))
+`);
+    const cards = page.locator('.project-library-card h2');
+    const filter = page.getByLabel('Filter projects by status', { exact: true });
+    await page.goto('/projects/');
+    await expect(filter).toHaveValue('active');
+    await expect(cards).toHaveText(['Onboarding revamp']);
+    await filter.selectOption('inactive');
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await expect(page).toHaveURL(/phase=inactive/);
+    await expect(cards).toHaveText(['API Migration', 'Infra hardening']);
+    await filter.selectOption('all');
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await expect(cards).toHaveCount(3);
+    await filter.selectOption('completed');
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await expect(cards).toHaveText(['API Migration']);
+  });
+
   test('project workspace synchronizes completion and keeps journal phases immutable', async ({ appPage: page }) => {
     const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
     await page.goto(`/projects/${id}/`);

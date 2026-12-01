@@ -38,11 +38,20 @@ def project_library(request):
     return render_library(request)
 
 
+INACTIVE_PHASES = (ProjectPhase.COMPLETED, ProjectPhase.PARKED, ProjectPhase.DROPPED)
+
+
 def render_library(request, form=None):
     phase = request.GET.get("phase", "")
+    if phase not in ("all", "inactive", *ProjectPhase.values):
+        phase = "active"
     search = request.GET.get("q", "").strip()[:200]
     projects = Project.objects.filter(workspace=request.workspace).prefetch_related("responsible_people")
-    if phase in ProjectPhase.values:
+    if phase == "active":
+        projects = projects.exclude(phase__in=INACTIVE_PHASES)
+    elif phase == "inactive":
+        projects = projects.filter(phase__in=INACTIVE_PHASES)
+    elif phase != "all":
         projects = projects.filter(phase=phase)
     if search:
         projects = projects.filter(Q(name__icontains=search) | Q(description__icontains=search))
