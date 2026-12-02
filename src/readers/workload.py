@@ -6,7 +6,7 @@ from hashlib import sha256
 from django.db.models import OuterRef, Prefetch, Q, Subquery
 from django.utils import timezone
 
-from actions.manage_workload import participates
+from actions.manage_workload import can_review, checkin_due, participates
 from data.models import (
     Membership,
     Person,
@@ -130,22 +130,12 @@ def checkin_context(request):
     if (
         request.method != "GET"
         or request.path == "/profile/workload/"
-        or not participates(membership)
-        or not membership.workspace.workload_checkin_enabled
+        or not checkin_due(membership)
     ):
-        return None
-    now = timezone.now()
-    if membership.workload_snoozed_until and membership.workload_snoozed_until > now:
         return None
     latest = WorkloadReport.objects.filter(
         workspace=request.workspace, user=request.user
     ).first()
-    if latest and latest.reviewed_at > now - timedelta(
-        days=membership.workspace.workload_checkin_interval_days
-    ):
-        return None
-    if not WorkloadCategory.objects.filter(workspace=request.workspace, active=True).exists():
-        return None
     return {
         **personal(request.workspace, request.user, checkin=True),
         "dismissal_key": f"workload-checkin:{membership.pk}:{latest.pk if latest else 'new'}:"
@@ -228,7 +218,8 @@ def personal(workspace, user, data=None, *, checkin=False):
         "rows": rows,
         "total": total,
         "suggested": [p for p in projects if p.id in suggested_ids],
-        "current": report_vm(current) if current else None,
+        "current": {**report_vm(current), "can_review": can_review(workspace, current)}
+        if current else None,
         "history": [report_vm(r) for r in history],
     }
 

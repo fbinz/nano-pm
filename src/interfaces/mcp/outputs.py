@@ -156,6 +156,10 @@ class Category(Revision):
     order: int
 
 
+class Categories(TypedDict):
+    items: list[Category]
+
+
 class ProjectAllocation(TypedDict):
     project_id: int | None
     project_label: str
@@ -311,6 +315,7 @@ register("get_workload_report", Item[Report])
 register("get_workload_settings update_workload_settings", Item[WorkloadSettings])
 register("list_workload_categories", Page[Category])
 register("create_workload_category update_workload_category", Item[Category])
+register("reorder_workload_categories", Categories)
 register(
     "get_gitlab_connection request_gitlab_sync update_gitlab_workflow", Item[Connection]
 )
@@ -328,6 +333,6 @@ register(
     "get_public_roadmap_link rotate_public_roadmap_link create_person_invite", Link
 )
 register(
-    "delete_project delete_task delete_milestone delete_dependency delete_person delete_team delete_workload_category",
+    "delete_project delete_task delete_milestone delete_dependency delete_person delete_team",
     Deleted,
 )

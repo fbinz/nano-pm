@@ -262,6 +262,10 @@ class CategoryCreate(Mutation, kw_only=True):
     supports_projects: bool = False
 
 
+class CategoryReorder(Mutation, kw_only=True):
+    category_ids: Annotated[list[ID], msgspec.Meta(min_length=1, max_length=100)]
+
+
 class CategoryUpdate(ObjectChange, kw_only=True):
     name: PersonName = UNSET
     active: bool = UNSET

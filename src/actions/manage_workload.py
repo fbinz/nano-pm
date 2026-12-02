@@ -1,7 +1,10 @@
 """Validated, workspace-scoped workload configuration and immutable snapshots."""
 
 from django.core.exceptions import PermissionDenied, ValidationError
+from datetime import timedelta
+
 from django.db import transaction
+from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from actions.activity import change_set, created_changes, log_activity, snapshot
@@ -17,8 +20,55 @@ from data.models import (
 )
 
 
+CHECKIN_SNOOZE = timedelta(days=7)
+
+
 def participates(membership):
     return membership is not None and membership.can_report_workload
+
+
+def checkin_due(membership, now=None) -> bool:
+    """Whether the recurring check-in currently asks this member for a report."""
+    if not participates(membership) or not membership.workspace.workload_checkin_enabled:
+        return False
+    now = now or timezone.now()
+    if membership.workload_snoozed_until and membership.workload_snoozed_until > now:
+        return False
+    latest = WorkloadReport.objects.filter(
+        workspace=membership.workspace, user=membership.user_id
+    ).first()
+    if latest and latest.reviewed_at > now - timedelta(
+        days=membership.workspace.workload_checkin_interval_days
+    ):
+        return False
+    return WorkloadCategory.objects.filter(workspace=membership.workspace, active=True).exists()
+
+
+def snooze_checkin(*, workspace, user):
+    """"Remind me next week": only while a check-in is due."""
+    membership = (
+        Membership.objects.select_related("workspace")
+        .filter(workspace=workspace, user=user)
+        .first()
+    )
+    if not participates(membership):
+        raise PermissionDenied
+    if not checkin_due(membership):
+        raise ValidationError(_("No check-in is due, so there is nothing to snooze."))
+    membership.workload_snoozed_until = timezone.now() + CHECKIN_SNOOZE
+    membership.save(update_fields=["workload_snoozed_until"])
+    return membership
+
+
+def can_review(workspace, previous) -> bool:
+    """"Still accurate" needs exactly the active categories the report covers."""
+    if previous is None:
+        return False
+    covered = {a.category_id for a in previous.allocations.all()}
+    active = set(
+        WorkloadCategory.objects.filter(workspace=workspace, active=True).values_list("id", flat=True)
+    )
+    return None not in covered and covered == active
 
 
 def require_manager(workspace, user):
@@ -167,22 +217,35 @@ def configure_category(*, workspace, actor, data):
 
 
 @transaction.atomic
-def delete_category(*, workspace, actor, category_id):
+def reorder_categories(*, workspace, actor, category_ids):
+    """Put every category of the workspace, archived ones included, in order."""
     require_manager(workspace, actor)
     Workspace.objects.select_for_update().get(pk=workspace.pk)
-    category = (
-        WorkloadCategory.objects.select_for_update()
-        .filter(
-            workspace=workspace,
-            pk=category_id,
-        )
-        .first()
+    categories = {
+        c.id: c for c in WorkloadCategory.objects.select_for_update().filter(workspace=workspace)
+    }
+    requested = [int(i) for i in category_ids]
+    if len(set(requested)) != len(requested) or set(requested) != set(categories):
+        raise ValidationError(_("List every category of this workspace exactly once."))
+    changes = {}
+    changed = []
+    for position, category_id in enumerate(requested):
+        category = categories[category_id]
+        if category.order != position:
+            changes[category.name] = {"from": category.order, "to": position}
+            category.order = position
+            changed.append(category)
+    WorkloadCategory.objects.bulk_update(changed, ["order"])
+    log_activity(
+        workspace=workspace,
+        actor=actor,
+        action="workload_category.reordered",
+        entity_type="workload_categories",
+        entity_label="workload categories",
+        changes=changes,
+        skip_empty_changes=True,
     )
-    if category is None:
-        return None
-    # SET_NULL detaches the category without deleting snapshot allocations.
-    category.delete()
-    return category
+    return [categories[category_id] for category_id in requested]
 
 
 def percentage(value):
@@ -216,6 +279,10 @@ def submit(*, workspace, user, data=None, review=False, checkin=False):
         )
         if previous is None:
             raise ValidationError(_("Submit an estimate before reviewing it."))
+        if not can_review(workspace, previous):
+            raise ValidationError(
+                _("Your categories changed since your last report. Submit a fresh estimate.")
+            )
         project_ids = {
             p.project_id
             for a in previous.allocations.all()
@@ -250,6 +317,7 @@ def submit(*, workspace, user, data=None, review=False, checkin=False):
                     project_label=project.project_label,
                     percentage=project.percentage,
                 )
+        _clear_snooze(membership)
         return report
 
     data = data or {}
@@ -317,4 +385,12 @@ def submit(*, workspace, user, data=None, review=False, checkin=False):
                         project_label=p.name,
                         percentage=value,
                     )
+    _clear_snooze(membership)
     return report
+
+
+def _clear_snooze(membership):
+    # Any report, from the check-in or not, clears a snooze.
+    if membership.workload_snoozed_until is not None:
+        membership.workload_snoozed_until = None
+        membership.save(update_fields=["workload_snoozed_until"])

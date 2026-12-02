@@ -1,5 +1,5 @@
 {% load i18n %}
-<c-vars category />
+<c-vars category is_first="False" is_last="False" />
 <tr id="workload-category-{{ category.id }}" data-workload-category="{{ category.id }}"
     data-name="{{ category.name }}" data-active="{{ category.active|yesno:'true,false' }}"
     data-supports-projects="{{ category.supports_projects|yesno:'true,false' }}">
@@ -12,14 +12,20 @@
                name="name" value="{{ category.name }}" maxlength="100" required
                data-on:change="el.form.requestSubmit()">
       </form>
-      <form method="post" action="/workspaces/workload/categories/{{ category.id }}/delete/"
-            data-on:submit__prevent="confirm('{% blocktrans with name=category.name|escapejs %}Delete category &quot;{{ name }}&quot;? Existing estimates and history will be preserved.{% endblocktrans %}') && @post('/workspaces/workload/categories/{{ category.id }}/delete/', { contentType: 'form' })">
-        {% csrf_token %}
-        <button type="submit" class="btn btn-sm btn-ghost text-error"
-                aria-label="{% trans 'Delete category' %}" title="{% trans 'Delete category' %}">
-          <c-lucide name="trash-2" size="14" />
+      <div class="join">
+        <button type="button" class="btn btn-sm btn-ghost join-item"{% if is_first %} disabled{% endif %}
+                aria-label="{% blocktrans with name=category.name %}Move {{ name }} up{% endblocktrans %}"
+                title="{% trans 'Move up' %}"
+                data-on:click="@post('/workspaces/workload/categories/{{ category.id }}/move/', { payload: { direction: 'up' }, headers: { 'X-CSRFToken': '{{ csrf_token }}' } })">
+          <c-lucide name="arrow-up" size="14" />
         </button>
-      </form>
+        <button type="button" class="btn btn-sm btn-ghost join-item"{% if is_last %} disabled{% endif %}
+                aria-label="{% blocktrans with name=category.name %}Move {{ name }} down{% endblocktrans %}"
+                title="{% trans 'Move down' %}"
+                data-on:click="@post('/workspaces/workload/categories/{{ category.id }}/move/', { payload: { direction: 'down' }, headers: { 'X-CSRFToken': '{{ csrf_token }}' } })">
+          <c-lucide name="arrow-down" size="14" />
+        </button>
+      </div>
     </div>
     <c-screens.workload.category-status :category_id="category.id" />
   </td>

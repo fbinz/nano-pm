@@ -30,7 +30,8 @@ for (const [name, viewport] of Object.entries({
     const categories = page.getByRole('table', { name: 'Categories', exact: true });
     await expect(categories).toBeVisible();
     await expect(categories.locator('tbody tr')).toHaveCount(3);
-    await expect(categories.getByRole('button', { name: 'Delete category', exact: true })).toHaveCount(3);
+    await expect(categories.getByRole('button', { name: 'Delete category', exact: true })).toHaveCount(0);
+    await expect(categories.getByRole('button', { name: /^Move .+ (up|down)$/ })).toHaveCount(6);
     await expect(categories.getByRole('columnheader')).toHaveText(['Category name', 'Active', 'Allow project breakdown']);
     await expect(categories.locator('tfoot #workload-new-category')).toBeVisible();
     await expect(categories.locator('#workload-new-category td')).toHaveCount(3);
@@ -98,16 +99,11 @@ for (const [name, viewport] of Object.entries({
     await add.getByRole('button', { name: 'Add category' }).click();
     const support = categories.locator('[data-workload-category]', { has: page.locator('input[value="Support"]') });
     await expect(support).toHaveAttribute('data-active', 'true');
-    page.once('dialog', dialog => dialog.accept());
-    await support.getByRole('button', { name: 'Delete category', exact: true }).click();
-    await expect(support).toHaveCount(0);
-    await expect(toast).toContainText('Category deleted.');
-    const deletedBox = await toast.boundingBox();
-    expect(deletedBox.x).toBeGreaterThanOrEqual(0);
-    expect(deletedBox.x + deletedBox.width).toBeLessThanOrEqual(viewport.width);
-    expect(deletedBox.y).toBeGreaterThanOrEqual(0);
-    expect(deletedBox.y + deletedBox.height).toBeLessThanOrEqual(viewport.height);
-    await page.screenshot({ path: testInfo.outputPath('workload-category-deleted-toast.png'), fullPage: true });
+    // Categories are archived, never deleted.
+    await support.getByLabel('Active', { exact: true }).uncheck();
+    await expect(support).toHaveAttribute('data-active', 'false');
+    await expect(toast).toContainText('Category saved.');
+    await page.screenshot({ path: testInfo.outputPath('workload-category-archived.png'), fullPage: true });
     await toast.getByRole('button', { name: 'Dismiss' }).click();
     await expect(toast).toHaveCount(0);
     // This diagnostic captures manual editing; reminder dialogs have their own

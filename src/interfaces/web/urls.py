@@ -37,7 +37,7 @@ from . import gitlab
 
 from .workload import (
     settings as workload_settings, my_workload, legacy_my_workload, save as workload_save,
-    workload_overview, person_participation, category_update, category_create, category_delete,
+    workload_overview, person_participation, category_update, category_create, category_move,
     participation_update, setting_update, checkin_snooze,
 )
 
@@ -62,8 +62,8 @@ urlpatterns = [
     path("workspaces/workload/participation/<int:membership_id>/", participation_update,
          name="workload_participation_update"),
     path("workspaces/workload/categories/", category_create, name="workload_category_create"),
-    path("workspaces/workload/categories/<int:category_id>/delete/", category_delete,
-         name="workload_category_delete"),
+    path("workspaces/workload/categories/<int:category_id>/move/", category_move,
+         name="workload_category_move"),
     path("workspaces/workload/categories/<int:category_id>/", category_update,
          name="workload_category_update"),
     path("workload/", legacy_my_workload, name="legacy_my_workload"),

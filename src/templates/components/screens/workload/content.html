@@ -8,10 +8,14 @@
     {% elif current %}
       <header class="workload-editor-header">
         <p class="text-xs text-base-content/60">{% blocktrans with ago=current.reviewed_at|timesince %}Last reviewed {{ ago }} ago{% endblocktrans %}</p>
-        <form data-on:submit__prevent="@post('{% url 'workload_save' %}', { contentType: 'form' })">
-          {% csrf_token %}<input type="hidden" name="action" value="review">
-          <button class="btn btn-sm btn-ghost" type="submit"><c-lucide name="check" size="16" />{% trans "Still accurate" %}</button>
-        </form>
+        {% if current.can_review %}
+          <form data-on:submit__prevent="@post('{% url 'workload_save' %}', { contentType: 'form' })">
+            {% csrf_token %}<input type="hidden" name="action" value="review">
+            <button class="btn btn-sm btn-ghost" type="submit"><c-lucide name="check" size="16" />{% trans "Still accurate" %}</button>
+          </form>
+        {% else %}
+          <p class="text-xs text-base-content/60">{% trans "Your categories changed since your last report. Submit a fresh estimate." %}</p>
+        {% endif %}
       </header>
     {% endif %}
     <form id="workload-form" data-on:submit__prevent="@post('{% url 'workload_save' %}', { contentType: 'form' })">

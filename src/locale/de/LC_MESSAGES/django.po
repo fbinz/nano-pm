@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nano-pm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 22:29+0100\n"
+"POT-Creation-Date: 2026-12-02 22:43+0100\n"
 "PO-Revision-Date: 2026-05-30 13:00+0200\n"
 "Last-Translator: nano-pm\n"
 "Language-Team: German\n"
@@ -40,76 +40,92 @@ msgstr "Diese Abhängigkeit existiert bereits."
 msgid "That dependency would create a cycle."
 msgstr "Diese Abhängigkeit würde einen Zyklus erzeugen."
 
-#: actions/manage_workload.py:36
+#: actions/manage_workload.py:57
+msgid "No check-in is due, so there is nothing to snooze."
+msgstr "Es steht keine Rückmeldung an, also gibt es nichts zu verschieben."
+
+#: actions/manage_workload.py:86
 msgid "Invalid participation setting."
 msgstr "Ungültige Teilnahme-Einstellung."
 
-#: actions/manage_workload.py:43
+#: actions/manage_workload.py:93
 msgid "Member not found in this workspace."
 msgstr "Mitglied in diesem Arbeitsbereich nicht gefunden."
 
-#: actions/manage_workload.py:76
+#: actions/manage_workload.py:126
 msgid "Invalid workload setting."
 msgstr "Ungültige Einstellung zur Arbeitsverteilung."
 
-#: actions/manage_workload.py:86
+#: actions/manage_workload.py:136
 msgid "Choose a whole number of days between 1 and 365."
 msgstr "Wähle eine ganze Zahl zwischen 1 und 365 Tagen."
 
-#: actions/manage_workload.py:109
+#: actions/manage_workload.py:159
 msgid "Maintenance"
 msgstr "Wartung"
 
-#: actions/manage_workload.py:110
+#: actions/manage_workload.py:160
 msgid "Project work"
 msgstr "Projektarbeit"
 
-#: actions/manage_workload.py:111
+#: actions/manage_workload.py:161
 msgid "Meetings"
 msgstr "Besprechungen"
 
-#: actions/manage_workload.py:131
+#: actions/manage_workload.py:181
 msgid "Category name must contain 1 to 100 characters."
 msgstr "Der Kategoriename muss 1 bis 100 Zeichen enthalten."
 
-#: actions/manage_workload.py:139
+#: actions/manage_workload.py:189
 msgid "Category not found in this workspace."
 msgstr "Kategorie in diesem Arbeitsbereich nicht gefunden."
 
-#: actions/manage_workload.py:144
+#: actions/manage_workload.py:194
 msgid "A category with this name already exists."
 msgstr "Eine Kategorie mit diesem Namen existiert bereits."
 
-#: actions/manage_workload.py:196
+#: actions/manage_workload.py:229
+msgid "List every category of this workspace exactly once."
+msgstr "Gib jede Kategorie dieses Arbeitsbereichs genau einmal an."
+
+#: actions/manage_workload.py:259
 msgid "Percentages must be whole numbers between 0 and 100."
 msgstr "Prozentwerte müssen ganze Zahlen zwischen 0 und 100 sein."
 
-#: actions/manage_workload.py:218
+#: actions/manage_workload.py:281
 msgid "Submit an estimate before reviewing it."
 msgstr "Speichere zunächst eine Schätzung, bevor du sie bestätigst."
 
-#: actions/manage_workload.py:274
+#: actions/manage_workload.py:284
+#: templates/components/screens/workload/content.html:17
+msgid ""
+"Your categories changed since your last report. Submit a fresh estimate."
+msgstr ""
+"Deine Kategorien haben sich seit deiner letzten Meldung geändert. Gib eine "
+"neue Schätzung ab."
+
+#: actions/manage_workload.py:342
 msgid ""
 "Category or project is unavailable in this workspace. Reload and try again."
 msgstr ""
 "Kategorie oder Projekt ist in diesem Arbeitsbereich nicht verfügbar. Lade "
 "die Seite neu und versuche es erneut."
 
-#: actions/manage_workload.py:279
+#: actions/manage_workload.py:347
 msgid "Enter a percentage for every category."
 msgstr "Gib für jede Kategorie einen Prozentanteil ein."
 
-#: actions/manage_workload.py:286
+#: actions/manage_workload.py:354
 msgid "Enter a percentage for each selected project, or remove it."
 msgstr ""
 "Gib für jedes ausgewählte Projekt einen Prozentanteil ein oder entferne es."
 
-#: actions/manage_workload.py:289
+#: actions/manage_workload.py:357
 msgid "Category allocations must total 100%."
 msgstr "Die Kategorieanteile müssen insgesamt 100% ergeben."
 
-#: actions/manage_workload.py:297
-#: templates/components/screens/workload/content.html:62
+#: actions/manage_workload.py:365
+#: templates/components/screens/workload/content.html:66
 msgid "Project allocations cannot exceed their category percentage."
 msgstr "Projektanteile dürfen den Anteil ihrer Kategorie nicht überschreiten."
 
@@ -994,11 +1010,11 @@ msgstr ""
 "Füge die URL aus deinem Teams-Workflow ein. Behandle sie wie ein Passwort; "
 "gespeicherte URLs werden nicht angezeigt."
 
-#: interfaces/web/workload.py:47
+#: interfaces/web/workload.py:46
 msgid "Invalid identifier."
 msgstr "Ungültige Kennung."
 
-#: interfaces/web/workload.py:58
+#: interfaces/web/workload.py:57
 msgid ""
 "Show a dialog when an estimate is missing or due for renewal. Manual updates "
 "remain available."
@@ -1006,43 +1022,43 @@ msgstr ""
 "Zeige einen Dialog, wenn eine Schätzung fehlt oder erneut abgefragt werden "
 "soll. Du kannst deine Schätzung weiterhin jederzeit selbst aktualisieren."
 
-#: interfaces/web/workload.py:63
+#: interfaces/web/workload.py:62
 msgid "Enable workload reporting"
 msgstr "Meldung der Arbeitsverteilung aktivieren"
 
-#: interfaces/web/workload.py:64
+#: interfaces/web/workload.py:63
 msgid "Include members by default"
 msgstr "Mitglieder standardmäßig einbeziehen"
 
-#: interfaces/web/workload.py:65
+#: interfaces/web/workload.py:64
 msgid "Include PMs by default"
 msgstr "PMs standardmäßig einbeziehen"
 
-#: interfaces/web/workload.py:66
+#: interfaces/web/workload.py:65
 msgid "Show automatic workload check-in dialogs"
 msgstr "Automatisch zur Aktualisierung der Arbeitsverteilung auffordern"
 
-#: interfaces/web/workload.py:110
+#: interfaces/web/workload.py:109
 msgid "Unknown setting."
 msgstr "Unbekannte Einstellung."
 
-#: interfaces/web/workload.py:135
+#: interfaces/web/workload.py:134
 msgid "Workload check-in interval"
 msgstr "Abfrageintervall der Arbeitsverteilung"
 
-#: interfaces/web/workload.py:379
+#: interfaces/web/workload.py:369
 msgid "Unknown action."
 msgstr "Unbekannte Aktion."
 
-#: interfaces/web/workload.py:388
+#: interfaces/web/workload.py:378
 msgid "Review date refreshed."
 msgstr "Überprüfungsdatum aktualisiert."
 
-#: interfaces/web/workload.py:388
+#: interfaces/web/workload.py:378
 msgid "Estimate saved."
 msgstr "Schätzung gespeichert."
 
-#: interfaces/web/workload.py:425
+#: interfaces/web/workload.py:415
 msgid "We’ll remind you next week."
 msgstr "Wir erinnern dich nächste Woche."
 
@@ -1655,6 +1671,7 @@ msgstr "Quelle nicht verfügbar"
 #: templates/components/screens/gantt/resource_index.html:7
 #: templates/components/screens/projects/detail.html:9
 #: templates/components/screens/projects/index.html:5
+#: templates/components/screens/workload/overview-disabled.html:5
 #: templates/components/screens/workload/overview.html:5
 #: templates/components/screens/workspaces/settings.html:5
 msgid "Open menu"
@@ -1696,7 +1713,6 @@ msgstr "verschoben auf"
 
 #: templates/components/screens/gantt/milestone-moved-toast.html:6
 #: templates/components/screens/gantt/project-hidden-toast.html:8
-#: templates/components/screens/workload/category-deleted-toast.html:7
 #: templates/components/screens/workload/category-saved-toast.html:7
 #: templates/components/screens/workload/participation-saved-toast.html:7
 #: templates/components/screens/workload/saved-toast.html:7
@@ -1805,7 +1821,7 @@ msgstr "Niemand zugewiesen"
 
 #: templates/components/screens/gantt/project-popover.html:42
 #: templates/components/screens/gantt/task-popover.html:68
-#: templates/components/screens/workload/content.html:74
+#: templates/components/screens/workload/content.html:78
 #, python-format
 msgid "Remove %(name)s"
 msgstr "%(name)s entfernen"
@@ -2676,10 +2692,6 @@ msgstr ""
 "Änderungen werden automatisch gespeichert. Mit „Nächste Woche erinnern“ "
 "verschiebst du die Abfrage weiterhin um eine Woche."
 
-#: templates/components/screens/workload/category-deleted-toast.html:5
-msgid "Category deleted."
-msgstr "Kategorie gelöscht."
-
 #: templates/components/screens/workload/category-new-row.html:8
 msgid "New category"
 msgstr "Neue Kategorie"
@@ -2689,13 +2701,13 @@ msgid "Add category"
 msgstr "Kategorie hinzufügen"
 
 #: templates/components/screens/workload/category-new-row.html:15
-#: templates/components/screens/workload/category-row.html:28
+#: templates/components/screens/workload/category-row.html:34
 #: templates/components/screens/workload/configuration.html:19
 msgid "Active"
 msgstr "Aktiv"
 
 #: templates/components/screens/workload/category-new-row.html:19
-#: templates/components/screens/workload/category-row.html:33
+#: templates/components/screens/workload/category-row.html:39
 #: templates/components/screens/workload/configuration.html:20
 msgid "Allow project breakdown"
 msgstr "Aufteilung nach Projekten erlauben"
@@ -2705,18 +2717,23 @@ msgstr "Aufteilung nach Projekten erlauben"
 msgid "Category name"
 msgstr "Kategoriename"
 
-#: templates/components/screens/workload/category-row.html:16
+#: templates/components/screens/workload/category-row.html:17
 #, python-format
-msgid ""
-"Delete category &quot;%(name)s&quot;? Existing estimates and history will be "
-"preserved."
-msgstr ""
-"Kategorie &quot;%(name)s&quot; löschen? Bestehende Schätzungen und der "
-"Verlauf bleiben erhalten."
+msgid "Move %(name)s up"
+msgstr "%(name)s nach oben verschieben"
 
-#: templates/components/screens/workload/category-row.html:19
-msgid "Delete category"
-msgstr "Kategorie löschen"
+#: templates/components/screens/workload/category-row.html:18
+msgid "Move up"
+msgstr "Nach oben"
+
+#: templates/components/screens/workload/category-row.html:23
+#, python-format
+msgid "Move %(name)s down"
+msgstr "%(name)s nach unten verschieben"
+
+#: templates/components/screens/workload/category-row.html:24
+msgid "Move down"
+msgstr "Nach unten"
 
 #: templates/components/screens/workload/category-saved-toast.html:5
 msgid "Category saved."
@@ -2776,106 +2793,106 @@ msgstr "Letzte Schätzung vom %(date)s"
 msgid "Last reviewed %(ago)s ago"
 msgstr "Zuletzt vor %(ago)s überprüft"
 
-#: templates/components/screens/workload/content.html:13
+#: templates/components/screens/workload/content.html:14
 msgid "Still accurate"
 msgstr "Weiterhin zutreffend"
 
-#: templates/components/screens/workload/content.html:24
+#: templates/components/screens/workload/content.html:28
 msgid "Shares of your workload, not hours."
 msgstr "Anteile deiner Arbeit, keine Stunden."
 
-#: templates/components/screens/workload/content.html:26
+#: templates/components/screens/workload/content.html:30
 #: templates/components/screens/workload/summary.html:19
 msgid "Projects · outer ring"
 msgstr "Projekte · äußerer Ring"
 
-#: templates/components/screens/workload/content.html:47
+#: templates/components/screens/workload/content.html:51
 #, python-format
 msgid "%(name)s percentage"
 msgstr "%(name)s – Prozentanteil"
 
-#: templates/components/screens/workload/content.html:49
+#: templates/components/screens/workload/content.html:53
 #, python-format
 msgid "Use previous estimate for %(name)s: %(value)s%%"
 msgstr "Bisherigen Anteil für %(name)s übernehmen: %(value)s %%"
 
-#: templates/components/screens/workload/content.html:49
-#: templates/components/screens/workload/content.html:71
+#: templates/components/screens/workload/content.html:53
+#: templates/components/screens/workload/content.html:75
 #, python-format
 msgid "Use previous %(value)s%%"
 msgstr "Vorherige %(value)s %% übernehmen"
 
-#: templates/components/screens/workload/content.html:52
+#: templates/components/screens/workload/content.html:56
 #, python-format
 msgid "%(name)s allocation"
 msgstr "%(name)s – Anteil"
 
-#: templates/components/screens/workload/content.html:56
+#: templates/components/screens/workload/content.html:60
 msgid "Optional project breakdown"
 msgstr "Optionale Aufteilung nach Projekten"
 
-#: templates/components/screens/workload/content.html:58
+#: templates/components/screens/workload/content.html:62
 msgid "Percentages of your total workload"
 msgstr "Anteile deiner gesamten Arbeit in Prozent"
 
-#: templates/components/screens/workload/content.html:63
+#: templates/components/screens/workload/content.html:67
 msgid "Leave any remainder unspecified, or assign a project below."
 msgstr "Lass den Rest ohne Zuordnung oder wähle unten ein Projekt."
 
-#: templates/components/screens/workload/content.html:69
+#: templates/components/screens/workload/content.html:73
 #, python-format
 msgid "%(category)s: %(project)s percentage"
 msgstr "%(category)s: %(project)s – Prozentanteil"
 
-#: templates/components/screens/workload/content.html:71
+#: templates/components/screens/workload/content.html:75
 #, python-format
 msgid "Use previous estimate for %(category)s / %(project)s: %(value)s%%"
 msgstr ""
 "Bisherigen Anteil für %(category)s / %(project)s übernehmen: %(value)s %%"
 
-#: templates/components/screens/workload/content.html:80
+#: templates/components/screens/workload/content.html:84
 msgid "Assign a project"
 msgstr "Projekt zuordnen"
 
-#: templates/components/screens/workload/content.html:83
+#: templates/components/screens/workload/content.html:87
 msgid "Show all projects"
 msgstr "Alle Projekte anzeigen"
 
-#: templates/components/screens/workload/content.html:85
-#: templates/components/screens/workload/content.html:109
+#: templates/components/screens/workload/content.html:89
+#: templates/components/screens/workload/content.html:113
 msgid "No active projects assigned."
 msgstr "Keine aktiven Projekte zugewiesen."
 
-#: templates/components/screens/workload/content.html:88
+#: templates/components/screens/workload/content.html:92
 #, python-format
 msgid "Add %(name)s"
 msgstr "%(name)s hinzufügen"
 
-#: templates/components/screens/workload/content.html:92
+#: templates/components/screens/workload/content.html:96
 msgid "No unfinished projects available."
 msgstr "Keine offenen Projekte verfügbar."
 
-#: templates/components/screens/workload/content.html:97
+#: templates/components/screens/workload/content.html:101
 msgid "Ask a PM to configure workload categories."
 msgstr "Bitte einen PM, Kategorien für die Arbeitsverteilung einzurichten."
 
-#: templates/components/screens/workload/content.html:101
+#: templates/components/screens/workload/content.html:105
 msgid "Total"
 msgstr "Summe"
 
-#: templates/components/screens/workload/content.html:102
+#: templates/components/screens/workload/content.html:106
 msgid "Submit estimate"
 msgstr "Schätzung speichern"
 
-#: templates/components/screens/workload/content.html:102
+#: templates/components/screens/workload/content.html:106
 msgid "Save estimate"
 msgstr "Schätzung speichern"
 
-#: templates/components/screens/workload/content.html:107
+#: templates/components/screens/workload/content.html:111
 msgid "Your active projects"
 msgstr "Deine aktiven Projekte"
 
-#: templates/components/screens/workload/content.html:108
+#: templates/components/screens/workload/content.html:112
 msgid ""
 "Based on current task assignments and project responsibility. Use these as "
 "guidance; they do not determine your percentages."
@@ -2883,7 +2900,7 @@ msgstr ""
 "Basierend auf aktuellen Aufgabenzuweisungen und Projektverantwortung. Diese "
 "dienen als Orientierung und legen deine Prozentanteile nicht fest."
 
-#: templates/components/screens/workload/content.html:112
+#: templates/components/screens/workload/content.html:116
 #: templates/components/screens/workload/history.html:3
 msgid "Recent estimate history"
 msgstr "Letzte Schätzungen"
@@ -2926,14 +2943,23 @@ msgstr "Keine Personen entsprechen diesen Filtern."
 msgid "Reviewed"
 msgstr "Überprüft"
 
+#: templates/components/screens/workload/overview-disabled.html:6
+#: templates/components/screens/workload/overview.html:6
+msgid "Workload overview"
+msgstr "Arbeitsverteilung – Übersicht"
+
+#: templates/components/screens/workload/overview-disabled.html:8
+msgid "Workload reporting is turned off."
+msgstr "Die Arbeitsverteilung ist ausgeschaltet."
+
+#: templates/components/screens/workload/overview-disabled.html:9
+msgid "Open workload settings"
+msgstr "Einstellungen zur Arbeitsverteilung öffnen"
+
 #: templates/components/screens/workload/overview-nav.html:6
 msgctxt "sidebar"
 msgid "Workload overview"
 msgstr "Arbeitsverteilung"
-
-#: templates/components/screens/workload/overview.html:6
-msgid "Workload overview"
-msgstr "Arbeitsverteilung – Übersicht"
 
 #: templates/components/screens/workload/overview.html:7
 #, python-format
@@ -3235,6 +3261,20 @@ msgstr ""
 "Deine E-Mail-Adresse wird in diesem Browser für weitere Abonnements dieser "
 "Roadmap gespeichert."
 
+#~ msgid "Category deleted."
+#~ msgstr "Kategorie gelöscht."
+
+#, python-format
+#~ msgid ""
+#~ "Delete category &quot;%(name)s&quot;? Existing estimates and history will "
+#~ "be preserved."
+#~ msgstr ""
+#~ "Kategorie &quot;%(name)s&quot; löschen? Bestehende Schätzungen und der "
+#~ "Verlauf bleiben erhalten."
+
+#~ msgid "Delete category"
+#~ msgstr "Kategorie löschen"
+
 #~ msgid ""
 #~ "These tasks end on this date. A connected milestone automatically follows "
 #~ "the task's end date."
@@ -3335,9 +3375,6 @@ msgstr ""
 
 #~ msgid "Update phase"
 #~ msgstr "Phase ändern"
-
-#~ msgid "Workload settings"
-#~ msgstr "Arbeitsverteilung – Einstellungen"
 
 #~ msgid "From first thought to final outcome"
 #~ msgstr "Vom ersten Gedanken bis zum Ergebnis"

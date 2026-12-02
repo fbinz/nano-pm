@@ -805,14 +805,17 @@ print(json.dumps({'token':legacy_token,'policy':MCPMutationReceipt.objects.get(o
     let category = (await api.mutate('create_workload_category', { name: 'MCP allocation', active: false, supports_projects: true })).item;
     category = (await api.mutate('update_workload_category', { id: category.id, if_match: category.revision, active: true })).item;
     const categories = (await api.call('list_workload_categories', api.scope)).items;
+    // With no report yet a check-in is due, so it can be snoozed; any report clears the snooze.
+    const due = (await api.call('get_my_workload', api.scope)).item;
+    const snoozed = await api.mutate('snooze_my_workload_checkin', { if_match: due.revision });
+    expect(snoozed.item.snoozed_until).toBeTruthy();
     const my = (await api.call('get_my_workload', api.scope)).item;
     const allocations = categories.filter(c => c.active).map(c => ({ category_id: c.id, percentage: c.id === category.id ? 100 : 0, projects: c.id === category.id ? [{ project_id: my.projects[0].id, percentage: 75 }] : [] }));
     const submitted = await api.mutate('submit_my_workload', { if_match: my.revision, allocations, checkin: true });
     expect(submitted.item.allocations.find(a => a.category_id === category.id).percentage).toBe(100);
+    expect(submitted.state.snoozed_until).toBeNull();
     const reviewed = await api.mutate('review_my_workload', { if_match: submitted.state.revision });
     expect(reviewed.item.id).not.toBe(submitted.item.id);
-    const snoozed = await api.mutate('snooze_my_workload_checkin', { if_match: reviewed.state.revision });
-    expect(snoozed.item.snoozed_until).toBeTruthy();
     expect((await api.call('list_workload_reports', api.scope)).items).toHaveLength(2);
     expect((await api.call('get_workload_report', { ...api.scope, id: submitted.item.id })).item.id).toBe(submitted.item.id);
     expect((await api.call('get_workload_overview', api.scope)).reported).toBe(1);
@@ -824,9 +827,10 @@ print(json.dumps({'token':legacy_token,'policy':MCPMutationReceipt.objects.get(o
     expect(JSON.stringify(await member.raw('get_workload_report', { ...member.scope, id: submitted.item.id }))).toContain('not_found');
     const readOnly = await mcp.setup(page, { caps: ['core.read'] });
     expect((await readOnly.raw('list_workload_reports', readOnly.scope)).error.message).toContain('Unknown tool');
-    await api.mutate('delete_workload_category', { id: category.id, if_match: category.revision });
+    // Categories are archived, never deleted; history keeps them.
+    await api.mutate('update_workload_category', { id: category.id, if_match: category.revision, active: false });
     const historical = (await api.call('get_workload_report', { ...api.scope, id: submitted.item.id })).item;
-    expect(historical.allocations.find(a => a.category_label === 'MCP allocation')).toMatchObject({ category_id: null, percentage: 100 });
+    expect(historical.allocations.find(a => a.category_label === 'MCP allocation')).toMatchObject({ category_id: category.id, percentage: 100 });
   });
 
   test('MCP sharing links and role mutations are explicit, redacted and replay-safe', async ({ appPage: page }) => {
@@ -3250,11 +3254,10 @@ print(membership.user_id)
     expect((await page.goto('/workload/')).status()).toBe(403);
   });
 
-  test('workload category deletion confirms removal and preserves snapshot names and project breakdowns', async ({ appPage: page }) => {
+  test('archiving a workload category preserves snapshot names and project breakdowns', async ({ appPage: page }) => {
     await enableWorkload(page);
     const categoryId = await page.locator('[data-workload-category]', { has: page.locator('input[value="Project work"]') }).getAttribute('data-workload-category');
     const row = page.locator(`[data-workload-category="${categoryId}"]`);
-    await expect(row.getByRole('button', { name: 'Delete category', exact: true })).toBeVisible();
     await signInAs(page, 'member1');
     await submitWorkloadExample(page);
     await signInAs(page, 'demo');
@@ -3263,25 +3266,10 @@ print(membership.user_id)
     await row.getByLabel('Category name', { exact: true }).fill(categoryName);
     await row.getByLabel('Category name', { exact: true }).press('Tab');
     await expect(row).toHaveAttribute('data-name', categoryName);
-    page.once('dialog', async dialog => {
-      expect(dialog.message()).toContain(categoryName);
-      expect(dialog.message()).toContain('Existing estimates and history will be preserved.');
-      await dialog.dismiss();
-    });
-    await row.getByRole('button', { name: 'Delete category', exact: true }).click();
-    await expect(row).toBeVisible();
-    await expect(page.locator('#toast-slot .workload-category-deleted-toast')).toHaveCount(0);
-    page.once('dialog', dialog => dialog.accept());
-    await row.getByRole('button', { name: 'Delete category', exact: true }).click();
-    await expect(row).toHaveCount(0);
-    const toast = page.locator('#toast-slot .workload-category-deleted-toast');
-    await expect(toast).toBeVisible();
-    await expect(toast).toContainText(categoryName);
-    await expect(toast).toContainText('Category deleted.');
-    await toast.getByRole('button', { name: 'Dismiss' }).click();
+    await row.getByLabel('Active', { exact: true }).uncheck();
+    await expect(row).toHaveAttribute('data-active', 'false');
     await page.reload();
-    await expect(row).toHaveCount(0);
-    await expect(page.locator('[data-workload-category]')).toHaveCount(2);
+    await expect(page.locator('[data-workload-category]')).toHaveCount(3);
     await page.goto('/workload/overview/');
     await expect(page.locator('[data-workload-user="member1"] span[title^="Project work:"]')).toHaveAttribute('title', /Project work: 60%\nAPI Migration: 40%/);
     await expect(page.locator('#workload-averages')).toContainText('Project work: 60%');
@@ -3291,49 +3279,32 @@ print(membership.user_id)
     await expect(page.getByLabel(`${categoryName} percentage`, { exact: true })).toHaveCount(0);
     const latestProject = page.locator('[data-workload-history]').first().locator('span[title^="Project work:"]');
     await expect(latestProject).toHaveAttribute('title', /Project work: 60%\nAPI Migration: 40%/);
-    await expect(page.locator('#workload-total')).toHaveText('40%');
-    await page.getByRole('button', { name: 'Still accurate', exact: true }).click();
-    await expect(page.locator('#workload-status')).toContainText('Review date refreshed');
-    await expect(latestProject).toHaveAttribute('title', /API Migration: 40%/);
-    await expect(page.locator('[data-workload-history]')).toHaveCount(2);
-    await expect(page.getByRole('button', { name: 'Save estimate', exact: true })).toBeDisabled();
-    await expect(page.locator('[data-workload-feedback]')).toHaveText('60% left to allocate');
+    // The active categories changed, so the previous mix cannot be reconfirmed.
+    await expect(page.getByRole('button', { name: 'Still accurate', exact: true })).toHaveCount(0);
     await page.getByLabel('Maintenance percentage', { exact: true }).fill('90');
+    await page.getByLabel('Meetings percentage', { exact: true }).fill('10');
     await page.getByRole('button', { name: 'Save estimate', exact: true }).click();
     await expect(page.locator('[data-workload-history]').first().locator('span[title^="Maintenance:"]')).toHaveAttribute('title', 'Maintenance: 90%');
     await expect(page.locator('[data-workload-history]').first().locator('span[title^="Project work:"]')).toHaveCount(0);
-    await expect(page.locator('[data-workload-history]')).toHaveCount(3);
-    await expect(page.locator('[data-workload-history]').last().locator('span[title^="Project work:"]')).toHaveAttribute('title', /Project work: 60%/);
+    await expect(page.locator('[data-workload-history]')).toHaveCount(2);
     const history = page.locator('[data-workload-history]').last();
-    await expect(history).not.toContainText('API Migration: 40%');
-    await expect(history.locator('span[title^="Project work:"]')).toHaveAttribute('title', 'Project work: 60%\nAPI Migration: 40%\nUnspecified project work: 20%');
+    await expect(history.locator('span[title^="Project work:"]')).toHaveAttribute('title', /Project work: 60%\nAPI Migration: 40%/);
   });
 
-  test('workload category deletion is POST-only, PM-only and workspace scoped', async ({ appPage: page }) => {
+  test('workload category moves are POST-only, PM-only and workspace scoped', async ({ appPage: page }) => {
     await enableWorkload(page);
-    const row = page.locator('[data-workload-category]').first();
-    await expect(row.getByRole('button', { name: 'Delete category', exact: true })).toBeVisible();
-    const categoryId = await row.getAttribute('data-workload-category');
-    const url = `/workspaces/workload/categories/${categoryId}/delete/`;
+    const categoryId = await page.locator('[data-workload-category]').first().getAttribute('data-workload-category');
+    const url = `/workspaces/workload/categories/${categoryId}/move/`;
     expect((await page.request.get(url)).status()).toBe(405);
+    expect(await postForm(page, `/workspaces/workload/categories/${categoryId}/delete/`, {})).toBe(404);
     await signInAs(page, 'member1');
-    expect(await postForm(page, url, {})).toBe(403);
+    expect(await postForm(page, url, { direction: 'down' })).toBe(403);
     await signInAs(page, 'pm2');
-    expect(await postForm(page, url, {})).toBe(404);
+    expect(await postForm(page, url, { direction: 'down' })).toBe(404);
     await signInAs(page, 'demo');
+    expect(await postForm(page, url, { direction: 'down' })).toBe(200);
     await page.goto('/workspaces/workload/');
-    await expect(page.locator(`[data-workload-category="${categoryId}"]`)).toBeVisible();
-    expect(await postForm(page, url, {})).toBe(200);
-    expect(await postForm(page, url, {})).toBe(404);
-    await page.reload();
-    await expect(page.locator(`[data-workload-category="${categoryId}"]`)).toHaveCount(0);
-    await expect(page.locator('[data-workload-category]')).toHaveCount(2);
-    const add = page.locator('#workload-new-category');
-    await add.getByLabel('New category', { exact: true }).fill('Maintenance');
-    await add.getByRole('button', { name: 'Add category' }).click();
-    const replacement = page.locator('[data-workload-category]', { has: page.locator('input[value="Maintenance"]') });
-    await expect(replacement).toHaveAttribute('data-active', 'true');
-    expect(await replacement.getAttribute('data-workload-category')).not.toBe(categoryId);
+    await expect(page.locator('[data-workload-category]').nth(1)).toHaveAttribute('data-workload-category', categoryId);
   });
 
   test('workload new category row is inside the table and uses the same columns', async ({ appPage: page }) => {
@@ -3481,17 +3452,18 @@ print(membership.user_id)
     await expect(page.getByLabel('Support percentage', { exact: true })).toHaveValue('0');
     const latestMaintenance = page.locator('[data-workload-history]').first().locator('span[title^="Maintenance:"]');
     await expect(latestMaintenance).toHaveAttribute('title', 'Maintenance: 30%');
-    await page.getByRole('button', { name: 'Still accurate', exact: true }).click();
-    await expect(page.locator('#workload-status')).toContainText('Review date refreshed');
-    await expect(latestMaintenance).toHaveAttribute('title', 'Maintenance: 30%');
+    // Categories changed since the report, so it cannot simply be reconfirmed.
+    await expect(page.getByRole('button', { name: 'Still accurate', exact: true })).toHaveCount(0);
     await page.goto('/');
     await signInAs(page, 'demo');
+    await page.goto('/workload/overview/');
+    await expect(page.locator('[data-workload-user="member1"] span[title^="Maintenance:"]')).toHaveAttribute('title', 'Maintenance: 30%');
     await page.goto('/workspaces/workload/');
     await page.getByLabel('Enable workload reporting', { exact: true }).uncheck();
     await expect(page.locator('[data-workload-setting="workload_enabled"]')).toHaveAttribute('data-enabled', 'false');
     await page.goto('/workload/overview/');
-    await expect(page.locator('[data-workload-user="member1"] span[title^="Maintenance:"]')).toHaveAttribute('title', 'Maintenance: 30%');
-    await expect(page.locator('#workload-coverage')).toHaveText('0 of 0 participating members reported.');
+    await expect(page.locator('[data-workload-user]')).toHaveCount(0);
+    await expect(page.getByText('Workload reporting is turned off.')).toBeVisible();
     await page.goto('/');
     await signInAs(page, 'member1');
     expect(await postForm(page, '/workload/save/', { action: 'review' })).toBe(403);
@@ -11058,6 +11030,103 @@ test.describe('member role', () => {
 // =============================================================================
 // Planning permissions (specs/planning.allium)
 // =============================================================================
+test.describe('workload rules', () => {
+  const memberState = () => mcp.db(`
+m = Membership.objects.get(user__username='member1', workspace__name="demo's workspace")
+print(json.dumps({'reports': WorkloadReport.objects.filter(user=m.user).count(), 'snoozed': m.workload_snoozed_until is not None}))`);
+
+  test('the workload overview is unavailable while workload is disabled', async ({ appPage: page }) => {
+    await enableWorkload(page);
+    await signInAs(page, 'member1');
+    await submitWorkloadExample(page);
+    await signInAs(page, 'demo');
+    await page.goto('/workspaces/workload/');
+    await page.getByLabel('Enable workload reporting', { exact: true }).uncheck();
+    await expect(page.locator('[data-workload-setting="workload_enabled"]')).toHaveAttribute('data-enabled', 'false');
+    await page.goto('/workload/overview/');
+    await expect(page.locator('[data-workload-user]')).toHaveCount(0);
+    await expect(page.locator('#workload-coverage')).toHaveCount(0);
+    await expect(page.getByText('Workload reporting is turned off.')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Open workload settings', exact: true })).toHaveAttribute('href', '/workspaces/settings/workload/');
+    const api = await mcp.setup(page, { user: 'demo', caps: ['workload.manage'] });
+    expect(JSON.stringify(await api.raw('get_workload_overview', api.scope))).toMatch(/feature_disabled/);
+  });
+
+  test('"Still accurate" needs the categories of the previous report', async ({ appPage: page }) => {
+    await enableWorkload(page);
+    const maintenance = page.locator('[data-workload-category]', { has: page.locator('input[value="Maintenance"]') });
+    await signInAs(page, 'member1');
+    await submitWorkloadExample(page);
+    await signInAs(page, 'demo');
+    await page.goto('/workspaces/workload/');
+    await maintenance.getByLabel('Active', { exact: true }).uncheck();
+    await expect(maintenance).toHaveAttribute('data-active', 'false');
+
+    await signInAs(page, 'member1');
+    await page.goto('/workload/');
+    await expect(page.getByRole('button', { name: 'Still accurate', exact: true })).toHaveCount(0);
+    await expect(page.getByText('Your categories changed since your last report. Submit a fresh estimate.')).toBeVisible();
+    await postForm(page, '/profile/workload/save/', { action: 'review' });
+    const member = await mcp.setup(page, { user: 'member1', caps: ['workload.self'] });
+    const my = (await member.call('get_my_workload', member.scope)).item;
+    expect(JSON.stringify(await member.raw('review_my_workload', { ...member.scope, operation_id: mcp.randomUUID(), if_match: my.revision }))).toMatch(/categories changed/);
+    expect((await memberState()).reports).toBe(1);
+
+    await signInAs(page, 'demo');
+    await page.goto('/workspaces/workload/');
+    await maintenance.getByLabel('Active', { exact: true }).check();
+    await expect(maintenance).toHaveAttribute('data-active', 'true');
+    await signInAs(page, 'member1');
+    await page.goto('/workload/');
+    await page.getByRole('button', { name: 'Still accurate', exact: true }).click();
+    await expect(page.locator('#workload-status')).toContainText('Review date refreshed');
+    expect((await memberState()).reports).toBe(2);
+  });
+
+  test('a check-in is snoozed only while due, and any report clears the snooze', async ({ appPage: page }) => {
+    await enableWorkload(page);
+    await signInAs(page, 'member1', { keepCheckin: true });
+    // No report yet, so a check-in is due.
+    expect(await postForm(page, '/profile/workload/check-in/snooze/', {})).toBe(200);
+    expect(await memberState()).toEqual({ reports: 0, snoozed: true });
+    // A report from the workload page (not the check-in) clears the snooze.
+    await submitWorkloadExample(page);
+    expect(await memberState()).toEqual({ reports: 1, snoozed: false });
+    // With a fresh report nothing is due, so there is nothing to snooze.
+    expect(await postForm(page, '/profile/workload/check-in/snooze/', {})).toBe(409);
+    const member = await mcp.setup(page, { user: 'member1', caps: ['workload.self'] });
+    const my = (await member.call('get_my_workload', member.scope)).item;
+    expect(JSON.stringify(await member.raw('snooze_my_workload_checkin', { ...member.scope, operation_id: mcp.randomUUID(), if_match: my.revision }))).toMatch(/No check-in is due/);
+    expect(await memberState()).toEqual({ reports: 1, snoozed: false });
+  });
+
+  test('categories are archived rather than deleted, and PMs reorder them', async ({ appPage: page }) => {
+    await enableWorkload(page);
+    const rows = page.locator('[data-workload-category]');
+    await expect(rows.getByRole('button', { name: 'Delete category', exact: true })).toHaveCount(0);
+    const firstId = await rows.first().getAttribute('data-workload-category');
+    expect(await postForm(page, `/workspaces/workload/categories/${firstId}/delete/`, {})).toBe(404);
+    const names = () => rows.evaluateAll(els => els.map(el => el.dataset.name));
+    await expect.poll(names).toEqual(['Maintenance', 'Project work', 'Meetings']);
+    await expect(rows.first().getByRole('button', { name: 'Move Maintenance up', exact: true })).toBeDisabled();
+    await rows.last().getByRole('button', { name: 'Move Meetings up', exact: true }).click();
+    await expect.poll(names).toEqual(['Maintenance', 'Meetings', 'Project work']);
+    await page.reload();
+    await expect.poll(names).toEqual(['Maintenance', 'Meetings', 'Project work']);
+
+    const api = await mcp.setup(page, { user: 'demo', caps: ['workload.manage'] });
+    expect(JSON.stringify(await api.raw('delete_workload_category', { ...api.scope, id: Number(firstId) }))).toMatch(/Unknown tool/);
+    const listed = (await api.call('list_workload_categories', api.scope)).items;
+    expect(listed.map(c => c.name)).toEqual(['Maintenance', 'Meetings', 'Project work']);
+    const ids = listed.map(c => c.id);
+    expect(JSON.stringify(await api.raw('reorder_workload_categories', { ...api.scope, operation_id: mcp.randomUUID(), category_ids: ids.slice(1) }))).toMatch(/every category/);
+    const reordered = await api.mutate('reorder_workload_categories', { category_ids: [ids[2], ids[0], ids[1]] });
+    expect(reordered.items.map(c => [c.name, c.order])).toEqual([['Project work', 0], ['Maintenance', 1], ['Meetings', 2]]);
+    const logged = await mcp.db(`print(json.dumps(ActivityEvent.objects.filter(action='workload_category.reordered').count()))`);
+    expect(logged).toBe(2);
+  });
+});
+
 test.describe('activity log', () => {
   const events = (actions) => mcp.db(`
 ws = Workspace.objects.get(name="demo's workspace")
@@ -11116,12 +11185,13 @@ print(json.dumps({'member': Membership.objects.get(workspace=ws, user__username=
     const settings = (await api.call('get_workload_settings', api.scope)).item;
     await api.mutate('update_workload_settings', { if_match: settings.revision, workload_pms_included: true, workload_checkin_interval_days: 14 });
     const categories = (await api.call('list_workload_categories', api.scope)).items;
+    const due = (await api.call('get_my_workload', api.scope)).item;
+    await api.mutate('snooze_my_workload_checkin', { if_match: due.revision });
     const my = (await api.call('get_my_workload', api.scope)).item;
     const active = categories.filter(c => c.active);
     const allocations = active.map((c, i) => ({ category_id: c.id, percentage: i === 0 ? 100 : 0, projects: [] }));
     const submitted = await api.mutate('submit_my_workload', { if_match: my.revision, allocations });
-    const reviewed = await api.mutate('review_my_workload', { if_match: submitted.state.revision });
-    await api.mutate('snooze_my_workload_checkin', { if_match: reviewed.state.revision });
+    await api.mutate('review_my_workload', { if_match: submitted.state.revision });
 
     const recorded = await events(['workload_settings.updated', 'workload_category.created', 'workload_category.updated', 'workload_participation.updated', 'workload_report.created', 'workload_report.reviewed', 'workload_checkin.snoozed']);
     expect(recorded.map(e => e.action)).toEqual([

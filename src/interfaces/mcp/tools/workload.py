@@ -1,11 +1,8 @@
 """Workload privacy and immutable snapshots; never impersonate another reporter."""
 
-from datetime import timedelta
 
-from django.utils import timezone
 
 from actions import manage_workload as workload
-from actions.activity import log_activity
 from data.models import (
     Membership,
     Person,
@@ -21,12 +18,6 @@ from readers.workload import overview
 from .. import schemas as s
 from ..common import date_filter, has_cap, lookup, match, page, patch, require, unique
 from ..registry import tool
-
-
-def audit(r, action, entity=None):
-    log_activity(
-        workspace=r.workspace, actor=r.user, action=action, entity=entity or r.workspace
-    )
 
 
 @tool(s.WorkspaceParams, cap="workload.self", participant=True)
@@ -72,9 +63,7 @@ def submit_my_workload(r, p):
     report = workload.submit(
         workspace=r.workspace, user=r.user, data=data, checkin=p.checkin
     )
-    if p.checkin:
-        r.membership.workload_snoozed_until = None
-        r.membership.save(update_fields=["workload_snoozed_until"])
+    r.membership.refresh_from_db()
     return {
         "item": view.report(report),
         "state": view.my_workload(r.workspace, r.membership),
@@ -86,6 +75,7 @@ def review_my_workload(r, p):
     """Create a new reviewed snapshot copying your latest estimate without changing percentages."""
     match(p, view.my_workload(r.workspace, r.membership))
     obj = workload.submit(workspace=r.workspace, user=r.user, review=True)
+    r.membership.refresh_from_db()
     return {
         "item": view.report(obj),
         "state": view.my_workload(r.workspace, r.membership),
@@ -96,8 +86,8 @@ def review_my_workload(r, p):
 def snooze_my_workload_checkin(r, p):
     """Snooze only your own workload check-in for seven days."""
     match(p, view.my_workload(r.workspace, r.membership))
-    r.membership.workload_snoozed_until = timezone.now() + timedelta(days=7)
-    r.membership.save(update_fields=["workload_snoozed_until"])
+    workload.snooze_checkin(workspace=r.workspace, user=r.user)
+    r.membership.refresh_from_db()
     return {"item": view.my_workload(r.workspace, r.membership)}
 
 
@@ -118,6 +108,11 @@ def report_filters(r, p, qs):
 @tool(s.ReportPage, cap="workload.manage", pm=True)
 def get_workload_overview(r, p):
     """Read PM-only aggregate workload and a paginated set of current membership report rows."""
+    require(
+        r.workspace.workload_enabled,
+        "feature_disabled",
+        "Workload reporting is disabled.",
+    )
     user_id = ""
     if p.membership_id:
         user_id = lookup(Membership, p.membership_id, r.workspace).user_id
@@ -221,7 +216,7 @@ def list_workload_categories(r, p):
     )
     return page(
         r,
-        WorkloadCategory.objects.filter(workspace=r.workspace).order_by("id"),
+        WorkloadCategory.objects.filter(workspace=r.workspace).order_by("order", "id"),
         p,
         view.category,
     )
@@ -270,14 +265,13 @@ def update_workload_category(r, p):
     return {"item": view.category(obj)}
 
 
-@tool(s.ObjectChange, cap="workload.manage", pm=True, mutation=True, destructive=True)
-def delete_workload_category(r, p):
-    """Delete a category while preserving historical allocation labels/percentages."""
-    obj = lookup(WorkloadCategory, p.id, r.workspace)
-    match(p, view.category(obj))
-    audit(r, "workload_category.deleted", obj)
-    workload.delete_category(workspace=r.workspace, actor=r.user, category_id=p.id)
-    return {"deleted_ids": [p.id]}
+@tool(s.CategoryReorder, cap="workload.manage", pm=True, mutation=True)
+def reorder_workload_categories(r, p):
+    """Put all workload categories, archived ones included, in the given order."""
+    ordered = workload.reorder_categories(
+        workspace=r.workspace, actor=r.user, category_ids=p.category_ids
+    )
+    return {"items": [view.category(obj) for obj in ordered]}
 
 
 @tool(s.Participation, cap="workload.manage", pm=True, mutation=True)

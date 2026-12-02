@@ -1,13 +1,11 @@
 """Workspace workload settings, personal estimates and PM summaries."""
 
-from datetime import timedelta
 from functools import wraps
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpResponse, HttpResponseBadRequest
 from django.shortcuts import redirect, render
-from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_http_methods
 from datastar_py.consts import ElementPatchMode
@@ -17,7 +15,8 @@ from django_cotton import render_component
 from actions.manage_workload import (
     configure,
     configure_category,
-    delete_category,
+    reorder_categories,
+    snooze_checkin,
     participates,
     set_participation,
     submit,
@@ -25,7 +24,7 @@ from actions.manage_workload import (
 from data.models import Membership, Person, WorkloadCategory
 from readers.workload import overview, personal
 from readers.workload_dashboard import dashboard
-from .helpers import is_pm, pm_required, workspace_context
+from .helpers import is_pm, pm_required, request_data, workspace_context
 
 
 def participant_required(view):
@@ -247,13 +246,7 @@ def category_create(request):
         )
     return DatastarResponse(
         [
-            SSE.patch_elements(
-                render_component(
-                    request, "screens/workload/category-row", category=category
-                ),
-                selector="#workload-categories-body",
-                mode=ElementPatchMode.APPEND,
-            ),
+            _category_rows(request),
             SSE.patch_elements(
                 render_component(
                     request,
@@ -297,13 +290,7 @@ def category_update(request, category_id):
     category.refresh_from_db()
     return DatastarResponse(
         [
-            SSE.patch_elements(
-                render_component(
-                    request,
-                    "screens/workload/category-row",
-                    category=category,
-                )
-            ),
+            _category_rows(request),
             SSE.patch_elements(
                 render_component(
                     request,
@@ -318,30 +305,33 @@ def category_update(request, category_id):
 @login_required
 @pm_required
 @require_http_methods(["POST"])
-def category_delete(request, category_id):
-    category = delete_category(
-        workspace=request.workspace,
-        actor=request.user,
-        category_id=category_id,
+def category_move(request, category_id):
+    """Move a category one place up or down (direction -1 or 1)."""
+    ids = list(
+        WorkloadCategory.objects.filter(workspace=request.workspace).values_list("id", flat=True)
     )
-    if category is None:
+    if category_id not in ids:
         return HttpResponse(status=404)
-    return DatastarResponse(
-        [
-            SSE.patch_elements(
-                "",
-                selector=f"#workload-category-{category_id}",
-                mode=ElementPatchMode.REMOVE,
-            ),
-            SSE.patch_elements(
-                render_component(
-                    request,
-                    "screens/workload/category-deleted-toast",
-                    category=category,
-                )
-            ),
-        ]
+    direction = -1 if str(request_data(request).get("direction")) == "up" else 1
+    index = ids.index(category_id)
+    target = index + direction
+    if 0 <= target < len(ids):
+        ids[index], ids[target] = ids[target], ids[index]
+        reorder_categories(workspace=request.workspace, actor=request.user, category_ids=ids)
+    return DatastarResponse(_category_rows(request))
+
+
+def _category_rows(request):
+    """Re-render every category row, so first/last move buttons stay right."""
+    categories = list(WorkloadCategory.objects.filter(workspace=request.workspace))
+    rows = "".join(
+        render_component(
+            request, "screens/workload/category-row", category=category,
+            is_first=index == 0, is_last=index == len(categories) - 1,
+        )
+        for index, category in enumerate(categories)
     )
+    return SSE.patch_elements(f'<tbody id="workload-categories-body">{rows}</tbody>')
 
 
 @login_required
@@ -391,7 +381,6 @@ def save(request):
         error = " ".join(exc.messages)
         data = request.POST if action != "review" else None
     if checkin and not error:
-        Membership.objects.filter(pk=request.membership.pk).update(workload_snoozed_until=None)
         return checkin_finished(request, status)
     patches = [SSE.patch_elements(render_component(
         request,
@@ -419,9 +408,10 @@ def checkin_finished(request, message):
 @participant_required
 @require_http_methods(["POST"])
 def checkin_snooze(request):
-    Membership.objects.filter(pk=request.membership.pk).update(
-        workload_snoozed_until=timezone.now() + timedelta(days=7)
-    )
+    try:
+        snooze_checkin(workspace=request.workspace, user=request.user)
+    except ValidationError:
+        return HttpResponse(status=409)
     return checkin_finished(request, _("We’ll remind you next week."))
 
 
@@ -429,6 +419,11 @@ def checkin_snooze(request):
 @pm_required
 @require_http_methods(["GET"])
 def workload_overview(request):
+    if not request.workspace.workload_enabled:
+        # Stored reports stay hidden while workload reporting is off.
+        return render(
+            request, "components/screens/workload/overview-disabled.html", context(request)
+        )
     team_id, user_id = request.GET.get("team", ""), request.GET.get("person", "")
     try:
         for value in (team_id, user_id):

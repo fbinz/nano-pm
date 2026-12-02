@@ -21,7 +21,7 @@
             </tr>
           </thead>
           <tbody id="workload-categories-body">
-            {% for category in categories %}<c-screens.workload.category-row :category="category" />{% endfor %}
+            {% for category in categories %}<c-screens.workload.category-row :category="category" :is_first="forloop.first" :is_last="forloop.last" />{% endfor %}
           </tbody>
           <tfoot><c-screens.workload.category-new-row /></tfoot>
         </table>
