@@ -3857,7 +3857,8 @@ assert TeamsDelivery.objects.count() == 0`);
       await page.reload();
       const secondId = await page.locator('.milestone[data-title="New milestone"]').getAttribute('data-milestone-id');
       expect(await postForm(page, `/milestones/${secondId}/update/`, { title: 'Second milestone', description: 'Details' })).toBe(200);
-      // Creation is disabled, but subsequent detail edits are enabled.
+      // Naming the placeholder publishes it, and later edits merge into that
+      // creation; creation is not announced here, so it never appears.
       expect(await postForm(page, `/milestones/${secondId}/update/`, { title: 'Second final title' })).toBe(200);
       await page.goto('/workspaces/settings/teams/');
       await expect(page.locator('#notification-batches')).toContainText('API Migration');
@@ -3865,7 +3866,7 @@ assert TeamsDelivery.objects.count() == 0`);
       expect(webhook.requests).toHaveLength(1);
       const text = JSON.stringify(webhook.requests[0].json);
       expect(text).toContain('Final pending title');
-      expect(text).toContain('Second final title');
+      expect(text).not.toContain('Second final title');
       expect(text).not.toContain('First pending title');
       await deliverTeamsNotifications({ advance: false });
       expect(webhook.requests).toHaveLength(1);
@@ -3958,7 +3959,11 @@ assert TeamsDelivery.objects.count() == 0`);
       expect(outside.status()).toBe(404);
       expect(await outside.json()).toEqual({ reason: '' });
     } finally { await context.close(); }
+    // A replacement webhook takes over the pending summary and its reason.
     await configureTeams(page, 'http://127.0.0.1:54321/second');
+    expect(await (await page.request.get(endpoint)).json()).toEqual({ reason: 'Private pending reason' });
+    // Removing the webhook cancels it.
+    await page.getByRole('button', { name: 'Disconnect webhook', exact: true }).click();
     expect(await (await page.request.get(endpoint)).json()).toEqual({ reason: '' });
   });
 
@@ -11030,6 +11035,138 @@ test.describe('member role', () => {
 // =============================================================================
 // Planning permissions (specs/planning.allium)
 // =============================================================================
+test.describe('Teams summaries at send time', () => {
+  async function freeMilestone() {
+    return mcp.db(`
+from datetime import date
+p = Project.objects.get(name='API Migration')
+print(json.dumps(Milestone.objects.create(project=p, title='Checkpoint', date=date(2031, 1, 6)).pk))`);
+  }
+  async function setEvents(page, events) {
+    await page.goto('/workspaces/settings/teams/');
+    for (const input of await page.locator('input[name=teams_notify_events]').all()) {
+      await input.setChecked(events.includes(await input.getAttribute('value')));
+    }
+    await page.getByRole('button', { name: 'Save workspace notifications' }).click();
+  }
+  async function followApiMigration(page, roadmap) {
+    await page.goto(roadmap);
+    const follow = page.locator('[data-project-subscription]', { hasText: 'API Migration' });
+    await follow.getByRole('button', { name: 'Follow', exact: true }).click();
+    await expect(follow.getByRole('button', { name: 'Subscribed', exact: true })).toBeVisible();
+    return follow;
+  }
+  const mentions = request => request.json.attachments[0].content.msteams?.entities.map(e => e.mentioned.id) ?? [];
+
+  test('event kinds enabled when the summary is sent decide what is announced', async ({ appPage: page }) => {
+    const webhook = await startWebhookServer();
+    try {
+      await configureTeams(page, webhook.url, ['milestone.updated']);
+      const id = await freeMilestone();
+      // Moves are not announced yet, but the change is still collected.
+      expect(await postForm(page, `/milestones/${id}/update/`, { date: '2031-01-13' })).toBe(200);
+      await setEvents(page, ['milestone.moved']);
+      await deliverTeamsNotifications();
+      expect(webhook.requests).toHaveLength(1);
+      expect(webhook.requests[0].json.summary).toContain('Checkpoint');
+      // Enabled while recorded, disabled before sending: nothing is sent.
+      expect(await postForm(page, `/milestones/${id}/update/`, { date: '2031-01-20' })).toBe(200);
+      await setEvents(page, ['milestone.updated']);
+      await deliverTeamsNotifications();
+      expect(webhook.requests).toHaveLength(1);
+    } finally { await webhook.close(); }
+  });
+
+  test('mentions reach whoever follows a listed project when the summary is sent', async ({ appPage: page }) => {
+    const webhook = await startWebhookServer();
+    try {
+      await configureTeams(page, webhook.url, ['milestone.moved', 'milestone.deleted']);
+      await saveTeamsIdentity(page, 'demo@example.com');
+      const roadmap = await enableRoadmap(page);
+      const id = await freeMilestone();
+      const follow = await followApiMigration(page, roadmap);
+      // Unfollowing during the quiet period takes effect for this summary.
+      await page.goto('/');
+      expect(await postForm(page, `/milestones/${id}/update/`, { date: '2031-01-13' })).toBe(200);
+      await page.goto(roadmap);
+      await unfollowProject(follow);
+      await deliverTeamsNotifications();
+      expect(webhook.requests.map(mentions)).toEqual([[]]);
+      // A follow made during the quiet period counts too.
+      await page.goto('/');
+      expect(await postForm(page, `/milestones/${id}/update/`, { date: '2031-01-20' })).toBe(200);
+      await followApiMigration(page, roadmap);
+      await deliverTeamsNotifications();
+      expect(webhook.requests.map(mentions)).toEqual([[], ['demo@example.com']]);
+      // A project taken off the roadmap mentions nobody.
+      await mcp.db(`Project.objects.filter(name='API Migration').update(public_roadmap_visible=False); print(json.dumps(True))`);
+      await page.goto('/');
+      expect(await postForm(page, `/milestones/${id}/update/`, { date: '2031-01-27' })).toBe(200);
+      await deliverTeamsNotifications();
+      expect(webhook.requests.map(mentions)).toEqual([[], ['demo@example.com'], []]);
+      // Followers of a deleted project still hear about its deletion.
+      await mcp.db(`Project.objects.filter(name='API Migration').update(public_roadmap_visible=True); print(json.dumps(True))`);
+      const projectId = await mcp.db(`print(json.dumps(Project.objects.get(name='API Migration').pk))`);
+      expect(await postForm(page, `/projects/${projectId}/delete/`, {})).toBe(200);
+      await deliverTeamsNotifications();
+      expect(webhook.requests).toHaveLength(4);
+      expect(mentions(webhook.requests[3])).toEqual(['demo@example.com']);
+    } finally { await webhook.close(); }
+  });
+
+  test('replacing the webhook carries unsent notifications, removing it cancels them at once', async ({ appPage: page }) => {
+    const first = await startWebhookServer([500]);
+    const second = await startWebhookServer();
+    try {
+      await configureTeams(page, first.url, ['milestone.moved']);
+      const id = await freeMilestone();
+      expect(await postForm(page, `/milestones/${id}/update/`, { date: '2031-01-13' })).toBe(200);
+      // The first post fails and is queued for a retry.
+      await deliverTeamsNotifications();
+      expect(first.requests).toHaveLength(1);
+      expect(await postForm(page, `/milestones/${id}/update/`, { date: '2031-01-20' })).toBe(200);
+      await configureTeams(page, second.url, ['milestone.moved']);
+      await notificationDB("TeamsDelivery.objects.filter(status='pending').update(available_at=timezone.now())");
+      await deliverTeamsNotifications();
+      await deliverTeamsNotifications({ advance: false });
+      expect(first.requests).toHaveLength(1);
+      expect(second.requests).toHaveLength(2);
+
+      expect(await postForm(page, `/milestones/${id}/update/`, { date: '2031-01-27' })).toBe(200);
+      await page.goto('/workspaces/settings/teams/');
+      await page.getByRole('button', { name: 'Disconnect webhook', exact: true }).click();
+      const state = await mcp.db(`print(json.dumps([NotificationBatch.objects.filter(status='open').count(), TeamsDelivery.objects.filter(status='cancelled').count()]))`);
+      expect(state).toEqual([0, 1]);
+      await configureTeams(page, second.url, ['milestone.moved']);
+      await deliverTeamsNotifications();
+      expect(second.requests).toHaveLength(2);
+    } finally { await first.close(); await second.close(); }
+  });
+
+  test('PMs are warned about failed deliveries and can retry them', async ({ appPage: page }) => {
+    const webhook = await startWebhookServer([400, 200]);
+    try {
+      await configureTeams(page, webhook.url, ['milestone.moved']);
+      const id = await freeMilestone();
+      expect(await postForm(page, `/milestones/${id}/update/`, { date: '2031-01-13' })).toBe(200);
+      await deliverTeamsNotifications();
+      expect(webhook.requests).toHaveLength(1);
+      await page.goto('/workspaces/settings/teams/');
+      const warning = page.getByRole('alert').filter({ hasText: 'A Teams message could not be delivered.' });
+      await expect(warning).toBeVisible();
+      await page.locator('#teams-deliveries').getByRole('button', { name: 'Retry', exact: true }).click();
+      await expect(page.locator('#teams-deliveries').getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+      await deliverTeamsNotifications({ advance: false });
+      expect(webhook.requests).toHaveLength(2);
+      await page.reload();
+      await expect(warning).toHaveCount(0);
+      await signInAs(page, 'member1');
+      const deliveryId = await mcp.db(`print(json.dumps(TeamsDelivery.objects.get().pk))`);
+      expect(await postForm(page, `/workspaces/settings/teams/deliveries/${deliveryId}/retry/`, {})).toBe(403);
+    } finally { await webhook.close(); }
+  });
+});
+
 test.describe('workload rules', () => {
   const memberState = () => mcp.db(`
 m = Membership.objects.get(user__username='member1', workspace__name="demo's workspace")

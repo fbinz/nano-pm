@@ -17,6 +17,9 @@ from data.models import (
 )
 from data.models.project import TEAMS_NOTIFY_EVENT_KEYS
 
+# Projects still carrying the default name are not listed on the roadmap.
+DEFAULT_PROJECT_NAME = "New project"
+
 MILESTONE_CREATED = "milestone.created"
 MILESTONE_MOVED = "milestone.moved"
 MILESTONE_UPDATED = "milestone.updated"
@@ -266,23 +269,42 @@ def _teams_payload(
     }
 
 
-def _subscribers(project: Project, related_project_ids: tuple[int, ...]) -> list[str]:
+def _listed(workspace, project_ids):
+    """Projects of project_ids listed on the roadmap (as the roadmap shows them)."""
+    return Project.objects.filter(
+        workspace=workspace, id__in=project_ids,
+        completed_at__isnull=True, public_roadmap_visible=True,
+    ).exclude(name=DEFAULT_PROJECT_NAME)
+
+
+def _followers(workspace, project_ids) -> set[str]:
+    """Mention addresses of everyone following a listed project, right now."""
+    listed = _listed(workspace, project_ids)
     upns = Membership.objects.filter(
-        workspace_id=project.workspace_id,
+        workspace=workspace,
         user__is_active=True,
-        subscriptions__project_id__in={project.id, *related_project_ids},
-        subscriptions__project__workspace_id=project.workspace_id,
+        subscriptions__project__in=listed,
     ).exclude(teams_upn="").values_list("teams_upn", flat=True)
     recipients = {upn.lower() for upn in upns}
-    workspace = project.workspace
     if workspace.public_roadmap_enabled:
         public_addresses = PublicProjectSubscription.objects.filter(
-            project_id__in={project.id, *related_project_ids}, project__workspace_id=workspace.id,
+            project__in=listed,
         ).values_list("teams_email", flat=True)
         recipients.update(
             address.lower() for address in public_addresses
             if public_email_allowed(address, workspace.teams_public_subscriber_domains)
         )
+    return recipients
+
+
+def _recipients(workspace, change) -> list[str]:
+    """Resolved when the summary is sent; a deleted project's followers
+    (captured when its changes were recorded) are still mentioned."""
+    audience = set(change.audience or [])
+    recipients = _followers(workspace, audience)
+    existing = set(Project.objects.filter(id__in=audience).values_list("id", flat=True))
+    if audience - existing:
+        recipients.update(change.followers_at_change or [])
     return sorted(recipients)
 
 
@@ -337,15 +359,15 @@ def queue_project_notification(
     related_project_ids: tuple[int, ...] = (),
 ) -> None:
     """Merge into the editable summary in the mutation's transaction."""
-    if not project.workspace.teams_webhook_url:
+    workspace = project.workspace
+    if not workspace.teams_webhook_url:
         return
-    enabled = set(normalize_notify_events(project.workspace.teams_notify_events))
+    audience = {project.id, *related_project_ids}
     record_change(
         project=project, milestone_id=milestone_id, before=before, after=after,
-        events=set(normalize_notify_events(event_names)) & enabled,
         actor_label=_actor_label(actor), reason=move_reason,
-        recipients=_subscribers(project, related_project_ids),
-        destination_hash=destination_hash(project.workspace.teams_webhook_url),
+        audience=audience, followers=_followers(workspace, audience),
+        destination_hash=destination_hash(workspace.teams_webhook_url),
     )
 
 
@@ -377,7 +399,7 @@ def queue_milestone_notification(
     )
 
 
-def _net_change(change):
+def _net_change(change, enabled):
     before, after = change.before, change.after
     if before is None and after is None:
         return None
@@ -392,7 +414,8 @@ def _net_change(change):
             changes["project"] = {"from": before["project"], "to": after["project"]}
         events = milestone_event_names_from_changes(changes)
     changes.pop("project_key", None)
-    if not events.intersection(change.events):
+    # Only kinds enabled when the summary is sent are announced.
+    if not events.intersection(enabled):
         return None
     return events, changes
 
@@ -400,8 +423,9 @@ def _net_change(change):
 def _summary_payloads(batch):
     """Group milestones, splitting content before adding size-bounded mentions."""
     entries = []
+    enabled = set(normalize_notify_events(batch.workspace.teams_notify_events))
     for change in batch.changes.all():
-        net = _net_change(change)
+        net = _net_change(change, enabled)
         if net is not None:
             events, changes = net
             values = change.after or change.before
@@ -411,10 +435,10 @@ def _summary_payloads(batch):
                 event_names=events, changes=changes, move_reason=change.latest_move_reason,
                 actor_label=" · ".join(change.contributors)[:500],
             )
-            entries.append((payload, change))
+            entries.append((payload, change, _recipients(batch.workspace, change)))
     if len(entries) == 1:
-        payload, change = entries[0]
-        yield from _with_mentions(payload, change.recipients)
+        payload, change, recipients = entries[0]
+        yield from _with_mentions(payload, recipients)
         return
 
     payload = None
@@ -431,7 +455,7 @@ def _summary_payloads(batch):
             })
         return _with_mentions(payload, sorted(recipients))
 
-    for entry, change in entries:
+    for entry, change, change_recipients in entries:
         body = entry["attachments"][0]["content"]["body"]
         if body[-1].get("id") == "notification-footer":
             body.pop()
@@ -444,7 +468,7 @@ def _summary_payloads(batch):
             payload["summary"] = f"{batch.project_name[:200]} · Meilensteine aktualisiert"
         else:
             payload["attachments"][0]["content"]["body"].extend(body[1:])
-        recipients.update(change.recipients)
+        recipients.update(change_recipients)
         contributors.update(change.contributors)
     if payload is not None:
         yield from finish()
@@ -488,3 +512,36 @@ def materialize_next() -> bool:
     # or recipient snapshots after the handoff.
     batch.changes.all().delete()
     return True
+
+
+def webhook_changed(workspace) -> None:
+    """Follow a webhook change, in the transaction that saves it.
+
+    A new webhook takes over everything not yet sent: open summaries and
+    queued or in-flight deliveries are readdressed to it. Removing the
+    webhook cancels every open summary at once; a cancelled outbox entry
+    (without content) keeps that visible to PMs. Queued deliveries are
+    cancelled by the worker when next due.
+    """
+    now = timezone.now()
+    open_batches = NotificationBatch.objects.select_for_update().filter(
+        workspace=workspace, status=NotificationBatch.Status.OPEN,
+    )
+    if workspace.teams_webhook_url:
+        destination = destination_hash(workspace.teams_webhook_url)
+        open_batches.update(destination_hash=destination)
+        TeamsDelivery.objects.filter(
+            workspace=workspace,
+            status__in=[TeamsDelivery.Status.PENDING, TeamsDelivery.Status.SENDING],
+        ).update(destination_hash=destination)
+        return
+    for batch in open_batches:
+        if batch.changes.exists():
+            TeamsDelivery.objects.create(
+                batch=batch, workspace=workspace, destination_hash=batch.destination_hash,
+                payload={}, status=TeamsDelivery.Status.CANCELLED,
+            )
+        batch.changes.all().delete()
+        batch.status = NotificationBatch.Status.CANCELLED
+        batch.materialized_at = now
+        batch.save(update_fields=["status", "materialized_at"])

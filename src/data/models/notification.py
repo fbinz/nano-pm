@@ -36,13 +36,16 @@ class NotificationChange(models.Model):
     milestone_key = models.PositiveBigIntegerField()
     before = models.JSONField(null=True)
     after = models.JSONField(null=True)
-    # Enabled event keys captured when changes occur, like recipient snapshots.
-    events = models.JSONField(default=list)
     latest_move_reason = models.CharField(max_length=500, blank=True, default="")
     latest_move_actor = models.CharField(max_length=300, blank=True, default="")
     latest_move_at = models.DateTimeField(null=True, blank=True)
     contributors = models.JSONField(default=list)
-    recipients = models.JSONField(default=list)
+    # Ids of the projects whose followers hear about this milestone
+    # (accumulating). Who follows them is resolved when the summary is sent.
+    audience = models.JSONField(default=list)
+    # Mention addresses of the audience's followers when each change was
+    # recorded; used only for audience projects deleted before sending.
+    followers_at_change = models.JSONField(default=list)
 
     class Meta:
         constraints = [

@@ -198,3 +198,35 @@ def deliver_next() -> bool:
         )
         logger.info("Teams delivery %s accepted", delivery.pk)
     return True
+
+
+@transaction.atomic
+def retry_failed_delivery(*, workspace, delivery_id) -> TeamsDelivery | None:
+    """A PM retries a failed delivery: a fresh round of attempts, addressed to
+    the webhook connected now (even if it replaced the original one)."""
+    if not workspace.teams_webhook_url:
+        return None
+    delivery = TeamsDelivery.objects.select_for_update().filter(
+        workspace=workspace, pk=delivery_id, status=TeamsDelivery.Status.FAILED,
+    ).first()
+    if delivery is None:
+        return None
+    delivery.status = TeamsDelivery.Status.PENDING
+    delivery.destination_hash = destination_hash(workspace.teams_webhook_url)
+    delivery.attempts = 0
+    delivery.available_at = timezone.now()
+    delivery.last_error = ""
+    delivery.save(update_fields=["status", "destination_hash", "attempts", "available_at", "last_error"])
+    return delivery
+
+
+def delivery_warning(workspace) -> bool:
+    """Some delivery failed and none has been sent since."""
+    failed = TeamsDelivery.objects.filter(
+        workspace=workspace, status=TeamsDelivery.Status.FAILED,
+    ).order_by("-created_at").values_list("created_at", flat=True).first()
+    if failed is None:
+        return False
+    return not TeamsDelivery.objects.filter(
+        workspace=workspace, status=TeamsDelivery.Status.SENT, created_at__gt=failed,
+    ).exists()

@@ -32,7 +32,7 @@ from .workspaces import (
 )
 from .activity import activity_page
 from .profile import profile, ProfilePasswordChangeView
-from .teams_notifications import teams_settings, roadmap_subscription
+from .teams_notifications import delivery_retry, teams_settings, roadmap_subscription
 from . import gitlab
 
 from .workload import (
@@ -54,6 +54,8 @@ urlpatterns = [
     path("workspaces/settings/integrations/", workspace_settings,
          {"section": "integrations"}, name="workspace_settings_integrations"),
     path("workspaces/settings/teams/", teams_settings, name="workspace_settings_teams"),
+    path("workspaces/settings/teams/deliveries/<int:delivery_id>/retry/", delivery_retry,
+         name="teams_delivery_retry"),
     path("workspaces/settings/sharing/", workspace_settings,
          {"section": "sharing"}, name="workspace_settings_sharing"),
     path("workspaces/workload/", workload_settings, name="workload_settings"),

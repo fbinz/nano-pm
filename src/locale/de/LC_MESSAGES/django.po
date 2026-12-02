@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nano-pm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 22:43+0100\n"
+"POT-Creation-Date: 2026-12-02 22:56+0100\n"
 "PO-Revision-Date: 2026-05-30 13:00+0200\n"
 "Last-Translator: nano-pm\n"
 "Language-Team: German\n"
@@ -1442,7 +1442,7 @@ msgstr "Abmelden"
 #: templates/components/screens/projects/index.html:29
 #: templates/components/screens/projects/journal-edit.html:17
 #: templates/components/screens/projects/journal-reply-composer.html:15
-#: templates/components/screens/teams/settings.html:95
+#: templates/components/screens/teams/settings.html:105
 #: templates/public/roadmap.html:170
 msgid "Cancel"
 msgstr "Abbrechen"
@@ -2599,7 +2599,7 @@ msgid "No webhook configured"
 msgstr "Kein Webhook eingerichtet"
 
 #: templates/components/screens/teams/settings.html:13
-#: templates/components/screens/teams/settings.html:72
+#: templates/components/screens/teams/settings.html:82
 msgid "Set up new webhook"
 msgstr "Neuen Webhook einrichten"
 
@@ -2643,7 +2643,15 @@ msgstr "Keine ausstehenden Zusammenfassungen."
 msgid "Recent deliveries"
 msgstr "Letzte Zustellungen"
 
-#: templates/components/screens/teams/settings.html:60
+#: templates/components/screens/teams/settings.html:61
+msgid ""
+"A Teams message could not be delivered. Check the webhook, then retry the "
+"failed delivery."
+msgstr ""
+"Eine Teams-Nachricht konnte nicht zugestellt werden. Prüfe den Webhook und "
+"versuche die fehlgeschlagene Zustellung dann erneut."
+
+#: templates/components/screens/teams/settings.html:63
 msgid ""
 "Sent means the webhook accepted the message; it does not confirm delivery in "
 "Teams. Transient failures retry automatically."
@@ -2652,17 +2660,21 @@ msgstr ""
 "Zustellung in Teams wird damit nicht bestätigt. Vorübergehende Fehler werden "
 "automatisch erneut versucht."
 
-#: templates/components/screens/teams/settings.html:65
+#: templates/components/screens/teams/settings.html:70
+msgid "Retry"
+msgstr "Erneut versuchen"
+
+#: templates/components/screens/teams/settings.html:75
 msgid "No deliveries yet."
 msgstr "Noch keine Zustellungen."
 
-#: templates/components/screens/teams/settings.html:74
+#: templates/components/screens/teams/settings.html:84
 msgid "Saving a new webhook replaces the current connection."
 msgstr ""
 "Wenn du einen neuen Webhook speicherst, wird die bisherige Verbindung "
 "ersetzt."
 
-#: templates/components/screens/teams/settings.html:96
+#: templates/components/screens/teams/settings.html:106
 msgid "Save webhook"
 msgstr "Webhook speichern"
 

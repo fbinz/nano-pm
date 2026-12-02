@@ -57,10 +57,20 @@
 </section>
 <section id="teams-deliveries">
   <h3 class="text-lg font-semibold">{% trans "Recent deliveries" %}</h3>
+  {% if delivery_warning %}
+    <p role="alert" class="alert alert-warning mt-2">{% trans "A Teams message could not be delivered. Check the webhook, then retry the failed delivery." %}</p>
+  {% endif %}
   <p>{% trans "Sent means the webhook accepted the message; it does not confirm delivery in Teams. Transient failures retry automatically." %}</p>
   <ul class="mt-2">
     {% for delivery in deliveries %}
-      <li>{{ delivery.created_at }} — {{ delivery.get_status_display }} ({{ delivery.attempts }}) {% if delivery.last_error %}— {{ delivery.last_error }}{% endif %}</li>
+      <li>{{ delivery.created_at }} — {{ delivery.get_status_display }} ({{ delivery.attempts }}) {% if delivery.last_error %}— {{ delivery.last_error }}{% endif %}
+        {% if delivery.status == "failed" and workspace.teams_webhook_url %}
+          <form method="post" action="{% url 'teams_delivery_retry' delivery.id %}" class="inline">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-xs btn-outline">{% trans "Retry" %}</button>
+          </form>
+        {% endif %}
+      </li>
     {% empty %}
       <li>{% trans "No deliveries yet." %}</li>
     {% endfor %}

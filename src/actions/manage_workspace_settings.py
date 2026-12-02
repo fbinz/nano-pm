@@ -49,9 +49,14 @@ def delete_workspace(*, workspace, actor, confirmation) -> bool:
 def update_settings(*, workspace, actor, values, action="workspace.updated"):
     workspace = Workspace.objects.select_for_update().get(pk=workspace.pk)
     before = snapshot(workspace, list(values))
+    previous_webhook = workspace.teams_webhook_url
     for key, value in values.items():
         setattr(workspace, key, value)
     workspace.save(update_fields=[*values, "updated_at"])
+    if "teams_webhook_url" in values and workspace.teams_webhook_url != previous_webhook:
+        from actions.teams_notifications import webhook_changed
+
+        webhook_changed(workspace)
     log_activity(
         workspace=workspace,
         actor=actor,

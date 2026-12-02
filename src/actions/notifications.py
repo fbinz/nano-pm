@@ -9,7 +9,12 @@ from data.models import NotificationBatch, NotificationChange
 
 
 @transaction.atomic
-def record_change(*, project, milestone_id, before, after, events, actor_label, reason, recipients, destination_hash):
+def record_change(*, project, milestone_id, before, after, actor_label, reason, audience, followers, destination_hash):
+    """Collect a milestone change into its project's open summary.
+
+    Every change is collected, whatever event kinds are enabled: which kinds
+    are announced, and to whom, is decided when the summary is sent.
+    """
     now = timezone.now()
     # A transfer carries its existing baseline into the destination project's
     # batch, but never across workspace/destination boundaries.
@@ -17,8 +22,6 @@ def record_change(*, project, milestone_id, before, after, events, actor_label, 
         milestone_key=milestone_id, batch__workspace=project.workspace,
         batch__destination_hash=destination_hash, batch__status=NotificationBatch.Status.OPEN,
     ).first()
-    if not events and change is None:
-        return
     batch, _ = NotificationBatch.objects.select_for_update().get_or_create(
         workspace=project.workspace, project_key=project.id, destination_hash=destination_hash,
         status=NotificationBatch.Status.OPEN,
@@ -29,8 +32,8 @@ def record_change(*, project, milestone_id, before, after, events, actor_label, 
         change = NotificationChange(batch=batch, milestone_key=milestone_id, before=before)
     change.batch = batch
     change.after = after
-    change.events = sorted(set(change.events or []) | set(events))
-    change.recipients = sorted(set(change.recipients or []) | set(recipients))
+    change.audience = sorted(set(change.audience or []) | set(audience))
+    change.followers_at_change = sorted(set(change.followers_at_change or []) | set(followers))
     change.contributors = sorted(set(change.contributors or []) | ({actor_label} if actor_label else set()))
     if before is not None and after is not None and before["date"] != after["date"]:
         change.latest_move_reason = reason.strip()[:500]

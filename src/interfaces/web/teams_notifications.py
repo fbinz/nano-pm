@@ -2,7 +2,7 @@
 
 from django import forms
 from django.contrib.auth.decorators import login_required
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.views.decorators.http import require_http_methods
 from django.views.decorators.debug import sensitive_post_parameters
@@ -10,7 +10,7 @@ from django.views.decorators.cache import never_cache
 from django.utils.translation import gettext_lazy as _
 
 from actions.manage_workspace_settings import set_subscription, update_settings
-from actions.teams_delivery import validate_webhook_url
+from actions.teams_delivery import delivery_warning, retry_failed_delivery, validate_webhook_url
 from data.models import Membership, Project, Workspace
 from data.models.project import TEAMS_NOTIFY_EVENT_CHOICES
 
@@ -83,8 +83,18 @@ def teams_settings(request, legacy=False):
         workspace_form=workspace_form, webhook_form=webhook_form,
         public_followers_form=public_followers_form,
         deliveries=workspace.teams_deliveries.order_by("-created_at", "-id")[:20],
+        delivery_warning=delivery_warning(workspace),
         notification_batches=workspace.notification_batches.filter(status="open").order_by("send_after", "id"),
     )
+
+
+@require_http_methods(["POST"])
+@login_required
+@pm_required
+def delivery_retry(request, delivery_id):
+    if retry_failed_delivery(workspace=request.workspace, delivery_id=delivery_id) is None:
+        raise Http404
+    return redirect("workspace_settings_teams")
 
 
 @require_http_methods(["POST"])
