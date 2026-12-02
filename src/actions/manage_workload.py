@@ -4,6 +4,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils.translation import gettext as _
 
+from actions.activity import change_set, created_changes, log_activity, snapshot
 from data.models import (
     Membership,
     Project,
@@ -33,28 +34,46 @@ def set_participation(*, workspace, actor, membership_id, value):
     Workspace.objects.select_for_update().get(pk=workspace.pk)
     if value not in {"inherit", "included", "exempt"}:
         raise ValidationError(_("Invalid participation setting."))
-    if not Membership.objects.filter(workspace=workspace, id=membership_id).update(
-        workload_participation=value
-    ):
+    membership = (
+        Membership.objects.select_related("user")
+        .filter(workspace=workspace, id=membership_id)
+        .first()
+    )
+    if membership is None:
         raise ValidationError(_("Member not found in this workspace."))
+    before = snapshot(membership, ["workload_participation"])
+    membership.workload_participation = value
+    membership.save(update_fields=["workload_participation"])
+    log_activity(
+        workspace=workspace,
+        actor=actor,
+        action="workload_participation.updated",
+        entity=membership,
+        entity_label=membership.user.get_username(),
+        changes=change_set(before, snapshot(membership, ["workload_participation"])),
+        skip_empty_changes=True,
+    )
 
 
 @transaction.atomic
 def configure(*, workspace, actor, data, setting=None):
+    """Save workload settings; setting limits the save to one or more fields."""
     require_manager(workspace, actor)
-    fields = [
+    flags = [
         "workload_enabled",
         "workload_checkin_enabled",
         "workload_members_included",
         "workload_pms_included",
     ]
+    fields = list(flags)
     interval_field = "workload_checkin_interval_days"
-    if setting == interval_field:
-        fields = [interval_field]
-    elif setting is not None:
-        if setting not in fields or data.get(setting) not in {None, "on"}:
-            raise ValidationError(_("Invalid workload setting."))
-        fields = [setting]
+    if setting is not None:
+        fields = [setting] if isinstance(setting, str) else list(setting)
+        for field in fields:
+            if field != interval_field and (
+                field not in flags or data.get(field) not in {None, "on"}
+            ):
+                raise ValidationError(_("Invalid workload setting."))
     elif interval_field in data:
         fields.append(interval_field)
     interval = None
@@ -67,10 +86,19 @@ def configure(*, workspace, actor, data, setting=None):
             raise ValidationError(_("Choose a whole number of days between 1 and 365."))
         interval = int(raw)
     workspace = Workspace.objects.select_for_update().get(pk=workspace.pk)
+    before = snapshot(workspace, fields)
     # A setting only changes its own field, never another setting's pending draft.
     for field in fields:
         setattr(workspace, field, interval if field == interval_field else data.get(field) == "on")
     workspace.save(update_fields=fields)
+    log_activity(
+        workspace=workspace,
+        actor=actor,
+        action="workload_settings.updated",
+        entity=workspace,
+        changes=change_set(before, snapshot(workspace, fields)),
+        skip_empty_changes=True,
+    )
     created_categories = []
     if (
         workspace.workload_enabled
@@ -114,14 +142,27 @@ def configure_category(*, workspace, actor, data):
         duplicate = duplicate.exclude(pk=category.pk)
     if duplicate.exists():
         raise ValidationError(_("A category with this name already exists."))
+    created = category is None
     category = category or WorkloadCategory(
         workspace=workspace,
         order=WorkloadCategory.objects.filter(workspace=workspace).count(),
     )
+    audited = ["name", "active", "supports_projects"]
+    before = snapshot(category, audited)
     category.name = name
     category.active = data.get("active") == "on"
     category.supports_projects = data.get("supports_projects") == "on"
     category.save()
+    after = snapshot(category, audited)
+    log_activity(
+        workspace=workspace,
+        actor=actor,
+        action="workload_category.created" if created else "workload_category.updated",
+        entity=category,
+        entity_label=category.name,
+        changes=created_changes(after) if created else change_set(before, after),
+        skip_empty_changes=not created,
+    )
     return category
 
 

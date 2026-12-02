@@ -3,7 +3,7 @@
 from django.utils.translation import gettext as _
 from django.db import transaction
 
-from actions.activity import created_changes, deleted_changes, log_activity
+from actions.activity import record_cascade, created_changes, deleted_changes, log_activity
 from data.models import Dependency, Task
 from actions.auto_cascade import cascade_workspace
 
@@ -64,7 +64,7 @@ def add_dependency(
         predecessor_id=predecessor_id, successor_id=successor_id
     )
     dep = Dependency.objects.select_related("predecessor", "successor").get(id=dep.id)
-    log_activity(
+    event = log_activity(
         workspace=workspace,
         actor=actor,
         action="dependency.created",
@@ -74,6 +74,7 @@ def add_dependency(
         changes=created_changes(_dependency_values(dep)),
     )
     cascaded = cascade_workspace(workspace, actor=actor)
+    record_cascade(event, cascaded)
     return dep, cascaded, None
 
 

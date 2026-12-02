@@ -301,6 +301,7 @@ def activity(obj):
         **fields(obj, "id action entity_type entity_id created_at"),
         "actor_id": obj.actor_id,
         "changes": changes,
+        "cascaded_count": obj.cascaded_count,
     }
 
 

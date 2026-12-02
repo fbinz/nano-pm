@@ -105,12 +105,12 @@ def log_activity(
     changes: dict[str, Any] | None = None,
     metadata: dict[str, Any] | None = None,
     skip_empty_changes: bool = False,
-) -> None:
+) -> ActivityEvent | None:
     """Write an event in the surrounding transaction (rolled back with its action)."""
 
     clean_changes = _json_value(redact_long_text_changes(changes or {}))
     if skip_empty_changes and not clean_changes:
-        return
+        return None
 
     if entity is not None:
         entity_type = entity_type or entity.__class__.__name__.lower()
@@ -123,7 +123,7 @@ def log_activity(
     workspace_id = getattr(workspace, "id", workspace)
     clean_metadata = _json_value(metadata or {})
 
-    ActivityEvent.objects.create(
+    return ActivityEvent.objects.create(
         workspace_id=workspace_id,
         actor_id=actor_id,
         action=action,
@@ -133,3 +133,15 @@ def log_activity(
         changes=clean_changes,
         metadata=clean_metadata,
     )
+
+
+def record_cascade(event: ActivityEvent | None, cascaded) -> None:
+    """Note on the causing entry how many tasks the auto-cascade shifted.
+
+    Shifted tasks get no entries of their own (specs/planning.allium,
+    CascadeSchedule).
+    """
+    if event is None or not cascaded:
+        return
+    event.metadata = {**event.metadata, "cascaded_count": len(cascaded)}
+    event.save(update_fields=["metadata"])

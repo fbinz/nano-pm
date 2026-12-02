@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nano-pm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 22:21+0100\n"
+"POT-Creation-Date: 2026-12-02 22:29+0100\n"
 "PO-Revision-Date: 2026-05-30 13:00+0200\n"
 "Last-Translator: nano-pm\n"
 "Language-Team: German\n"
@@ -40,75 +40,75 @@ msgstr "Diese Abhängigkeit existiert bereits."
 msgid "That dependency would create a cycle."
 msgstr "Diese Abhängigkeit würde einen Zyklus erzeugen."
 
-#: actions/manage_workload.py:35
+#: actions/manage_workload.py:36
 msgid "Invalid participation setting."
 msgstr "Ungültige Teilnahme-Einstellung."
 
-#: actions/manage_workload.py:39
+#: actions/manage_workload.py:43
 msgid "Member not found in this workspace."
 msgstr "Mitglied in diesem Arbeitsbereich nicht gefunden."
 
-#: actions/manage_workload.py:56
+#: actions/manage_workload.py:76
 msgid "Invalid workload setting."
 msgstr "Ungültige Einstellung zur Arbeitsverteilung."
 
-#: actions/manage_workload.py:67
+#: actions/manage_workload.py:86
 msgid "Choose a whole number of days between 1 and 365."
 msgstr "Wähle eine ganze Zahl zwischen 1 und 365 Tagen."
 
-#: actions/manage_workload.py:81
+#: actions/manage_workload.py:109
 msgid "Maintenance"
 msgstr "Wartung"
 
-#: actions/manage_workload.py:82
+#: actions/manage_workload.py:110
 msgid "Project work"
 msgstr "Projektarbeit"
 
-#: actions/manage_workload.py:83
+#: actions/manage_workload.py:111
 msgid "Meetings"
 msgstr "Besprechungen"
 
-#: actions/manage_workload.py:103
+#: actions/manage_workload.py:131
 msgid "Category name must contain 1 to 100 characters."
 msgstr "Der Kategoriename muss 1 bis 100 Zeichen enthalten."
 
-#: actions/manage_workload.py:111
+#: actions/manage_workload.py:139
 msgid "Category not found in this workspace."
 msgstr "Kategorie in diesem Arbeitsbereich nicht gefunden."
 
-#: actions/manage_workload.py:116
+#: actions/manage_workload.py:144
 msgid "A category with this name already exists."
 msgstr "Eine Kategorie mit diesem Namen existiert bereits."
 
-#: actions/manage_workload.py:155
+#: actions/manage_workload.py:196
 msgid "Percentages must be whole numbers between 0 and 100."
 msgstr "Prozentwerte müssen ganze Zahlen zwischen 0 und 100 sein."
 
-#: actions/manage_workload.py:177
+#: actions/manage_workload.py:218
 msgid "Submit an estimate before reviewing it."
 msgstr "Speichere zunächst eine Schätzung, bevor du sie bestätigst."
 
-#: actions/manage_workload.py:233
+#: actions/manage_workload.py:274
 msgid ""
 "Category or project is unavailable in this workspace. Reload and try again."
 msgstr ""
 "Kategorie oder Projekt ist in diesem Arbeitsbereich nicht verfügbar. Lade "
 "die Seite neu und versuche es erneut."
 
-#: actions/manage_workload.py:238
+#: actions/manage_workload.py:279
 msgid "Enter a percentage for every category."
 msgstr "Gib für jede Kategorie einen Prozentanteil ein."
 
-#: actions/manage_workload.py:245
+#: actions/manage_workload.py:286
 msgid "Enter a percentage for each selected project, or remove it."
 msgstr ""
 "Gib für jedes ausgewählte Projekt einen Prozentanteil ein oder entferne es."
 
-#: actions/manage_workload.py:248
+#: actions/manage_workload.py:289
 msgid "Category allocations must total 100%."
 msgstr "Die Kategorieanteile müssen insgesamt 100% ergeben."
 
-#: actions/manage_workload.py:256
+#: actions/manage_workload.py:297
 #: templates/components/screens/workload/content.html:62
 msgid "Project allocations cannot exceed their category percentage."
 msgstr "Projektanteile dürfen den Anteil ihrer Kategorie nicht überschreiten."
@@ -441,16 +441,27 @@ msgstr "Titel"
 msgid "Workspace"
 msgstr "Arbeitsbereich"
 
-#: data/models/activity.py:195
+#: data/models/activity.py:200
 msgid "changed"
 msgstr "geändert"
 
-#: data/models/activity.py:199
+#: data/models/activity.py:204
 #, python-format
 msgid "%(before)s → %(after)s"
 msgstr "%(before)s → %(after)s"
 
-#: data/models/activity.py:215
+#: data/models/activity.py:217
+msgid "Dependent tasks"
+msgstr "Abhängige Aufgaben"
+
+#: data/models/activity.py:219
+#, python-format
+msgid "Also shifted %(count)s dependent task"
+msgid_plural "Also shifted %(count)s dependent tasks"
+msgstr[0] "%(count)s abhängige Aufgabe mitverschoben"
+msgstr[1] "%(count)s abhängige Aufgaben mitverschoben"
+
+#: data/models/activity.py:229
 #, python-format
 msgid "%(label)s: %(value)s"
 msgstr "%(label)s: %(value)s"

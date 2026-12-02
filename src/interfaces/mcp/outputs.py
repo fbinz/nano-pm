@@ -88,6 +88,7 @@ class Activity(TypedDict):
     actor_id: int | None
     created_at: str
     changes: dict[str, Any]
+    cascaded_count: int | None
 
 
 class Effect(TypedDict):

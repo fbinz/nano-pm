@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from django.db import transaction
 
 from data.models import Project, Task, Person, Milestone
-from actions.activity import change_set, created_changes, deleted_changes, log_activity, snapshot
+from actions.activity import record_cascade, change_set, created_changes, deleted_changes, log_activity, snapshot
 from actions.auto_cascade import cascade_workspace
 from actions.manage_milestones import delete_milestone
 
@@ -148,7 +148,7 @@ def update_task(
         t.assignees.set(valid_ids)
     t = Task.objects.select_related("project").prefetch_related("assignees").get(id=t.id)
     changes = change_set(before, _task_values(t))
-    log_activity(
+    event = log_activity(
         workspace=workspace,
         actor=actor,
         action="task.updated",
@@ -157,6 +157,7 @@ def update_task(
         skip_empty_changes=True,
     )
     cascaded = cascade_workspace(workspace, actor=actor)
+    record_cascade(event, cascaded)
     return t, cascaded
 
 
@@ -199,7 +200,7 @@ def move_task(*, workspace, task_id: int, new_start: date, actor=None) -> tuple[
     t.end = new_start + duration
     t.save(update_fields=["start", "end"])
     changes = change_set(before, snapshot(t, ["start", "end"]))
-    log_activity(
+    event = log_activity(
         workspace=workspace,
         actor=actor,
         action="task.moved",
@@ -208,6 +209,7 @@ def move_task(*, workspace, task_id: int, new_start: date, actor=None) -> tuple[
         skip_empty_changes=True,
     )
     cascaded = cascade_workspace(workspace, actor=actor)
+    record_cascade(event, cascaded)
     return t, cascaded
 
 
@@ -225,9 +227,10 @@ def move_many_tasks(
     for t in tasks:
         t.start = t.start + delta
         t.end = t.end + delta
+    event = None
     if tasks:
         Task.objects.bulk_update(tasks, ["start", "end"])
-        log_activity(
+        event = log_activity(
             workspace=workspace,
             actor=actor,
             action="tasks.bulk_moved",
@@ -242,6 +245,7 @@ def move_many_tasks(
             },
         )
     cascaded = cascade_workspace(workspace, actor=actor)
+    record_cascade(event, cascaded)
     return tasks, cascaded
 
 
@@ -256,7 +260,7 @@ def resize_end(*, workspace, task_id: int, new_end: date, actor=None) -> tuple[T
     before = snapshot(t, ["end"])
     t.end = max(new_end, _min_end(t.start))
     t.save(update_fields=["end"])
-    log_activity(
+    event = log_activity(
         workspace=workspace,
         actor=actor,
         action="task.resized",
@@ -265,6 +269,7 @@ def resize_end(*, workspace, task_id: int, new_end: date, actor=None) -> tuple[T
         skip_empty_changes=True,
     )
     cascaded = cascade_workspace(workspace, actor=actor)
+    record_cascade(event, cascaded)
     return t, cascaded
 
 
@@ -279,7 +284,7 @@ def resize_start(*, workspace, task_id: int, new_start: date, actor=None) -> tup
     before = snapshot(t, ["start"])
     t.start = min(new_start, t.end - timedelta(days=1))
     t.save(update_fields=["start"])
-    log_activity(
+    event = log_activity(
         workspace=workspace,
         actor=actor,
         action="task.resized",
@@ -288,4 +293,5 @@ def resize_start(*, workspace, task_id: int, new_start: date, actor=None) -> tup
         skip_empty_changes=True,
     )
     cascaded = cascade_workspace(workspace, actor=actor)
+    record_cascade(event, cascaded)
     return t, cascaded

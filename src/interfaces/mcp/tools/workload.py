@@ -75,7 +75,6 @@ def submit_my_workload(r, p):
     if p.checkin:
         r.membership.workload_snoozed_until = None
         r.membership.save(update_fields=["workload_snoozed_until"])
-    audit(r, "workload_report.created", report)
     return {
         "item": view.report(report),
         "state": view.my_workload(r.workspace, r.membership),
@@ -87,7 +86,6 @@ def review_my_workload(r, p):
     """Create a new reviewed snapshot copying your latest estimate without changing percentages."""
     match(p, view.my_workload(r.workspace, r.membership))
     obj = workload.submit(workspace=r.workspace, user=r.user, review=True)
-    audit(r, "workload_report.reviewed", obj)
     return {
         "item": view.report(obj),
         "state": view.my_workload(r.workspace, r.membership),
@@ -100,7 +98,6 @@ def snooze_my_workload_checkin(r, p):
     match(p, view.my_workload(r.workspace, r.membership))
     r.membership.workload_snoozed_until = timezone.now() + timedelta(days=7)
     r.membership.save(update_fields=["workload_snoozed_until"])
-    audit(r, "workload_checkin.snoozed", r.membership)
     return {"item": view.my_workload(r.workspace, r.membership)}
 
 
@@ -201,15 +198,17 @@ def update_workload_settings(r, p):
         p,
         "workload_enabled workload_checkin_enabled workload_members_included workload_pms_included workload_checkin_interval_days",
     )
-    for key, value in values.items():
-        data = {
-            key: str(value)
-            if key == "workload_checkin_interval_days"
-            else ("on" if value else None)
-        }
-        workload.configure(workspace=r.workspace, actor=r.user, data=data, setting=key)
+    data = {
+        key: str(value)
+        if key == "workload_checkin_interval_days"
+        else ("on" if value else None)
+        for key, value in values.items()
+    }
+    if data:
+        workload.configure(
+            workspace=r.workspace, actor=r.user, data=data, setting=list(data)
+        )
     r.workspace.refresh_from_db()
-    audit(r, "workload_settings.updated")
     return {"item": view.workload_settings(r.workspace)}
 
 
@@ -249,7 +248,6 @@ def create_workload_category(r, p):
             }
         ),
     )
-    audit(r, "workload_category.created", obj)
     return {"item": view.category(obj)}
 
 
@@ -269,7 +267,6 @@ def update_workload_category(r, p):
     obj = workload.configure_category(
         workspace=r.workspace, actor=r.user, data=category_data(data)
     )
-    audit(r, "workload_category.updated", obj)
     return {"item": view.category(obj)}
 
 
@@ -292,5 +289,4 @@ def set_workload_participation(r, p):
         workspace=r.workspace, actor=r.user, membership_id=p.id, value=p.value
     )
     obj.refresh_from_db()
-    audit(r, "workload_participation.updated", obj)
     return {"item": view.membership(obj)}

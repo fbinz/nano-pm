@@ -3,7 +3,7 @@ from datetime import date, datetime
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
-from django.utils.translation import gettext as _
+from django.utils.translation import gettext as _, ngettext
 
 
 class ActivityEvent(models.Model):
@@ -187,6 +187,11 @@ class ActivityEvent(models.Model):
         return str((self.metadata or {}).get("reason", "")).strip()
 
     @property
+    def cascaded_count(self) -> int | None:
+        """How many downstream tasks the auto-cascade shifted with this change."""
+        return (self.metadata or {}).get("cascaded_count")
+
+    @property
     def change_items(self) -> list[dict[str, str]]:
         items = []
         for field, change in (self.changes or {}).items():
@@ -207,6 +212,15 @@ class ActivityEvent(models.Model):
             else:
                 detail = self._format_change_value(change, field)
             items.append({"label": label, "detail": detail})
+        if self.cascaded_count:
+            items.append({
+                "label": _("Dependent tasks"),
+                "detail": ngettext(
+                    "Also shifted %(count)s dependent task",
+                    "Also shifted %(count)s dependent tasks",
+                    self.cascaded_count,
+                ) % {"count": self.cascaded_count},
+            })
         return items
 
     @property

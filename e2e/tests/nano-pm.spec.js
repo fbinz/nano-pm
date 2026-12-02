@@ -4819,6 +4819,6326 @@ test.describe('auth + page render', () => {
 // =============================================================================
 // Activity log
 // =============================================================================
+test.describe('activity log', () => {
+  test('task changes are recorded with actor and old/new values', async ({ appPage: page }) => {
+    await page.getByRole('link', { name: 'Activity' }).click();
+    await expect(page).toHaveURL('/activity/');
+    await expect(page.getByRole('heading', { name: 'Activity' })).toBeVisible();
+    await expect(page.locator('.activity-event', { hasText: 'Migrate users (activity)' })).toHaveCount(0);
+
+    await page.getByRole('link', { name: 'Projects' }).click();
+    await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+    await page.fill('#task-popover input[name=title]', 'Migrate users (activity)');
+    await page.click('#task-popover button[type=submit]');
+    await expect(page.locator('#task-popover')).toHaveCount(0);
+
+    await page.getByRole('link', { name: 'Activity' }).click();
+    const event = page.locator('.activity-event').first();
+    await expect(event.locator('td').nth(1)).toHaveText('demo');
+    await expect(event).toContainText('updated task Migrate users (activity)');
+    await expect(event).toContainText('Title');
+    await expect(event).toContainText('Migrate /users endpoints → Migrate users (activity)');
+  });
+
+  test('list-like task changes render as plain comma-separated values', async ({ appPage: page }) => {
+    await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Remove Sam Patel' }).click();
+    await page.click('#task-popover button[type=submit]');
+    await expect(page.locator('#task-popover')).toHaveCount(0);
+
+    await page.getByRole('link', { name: 'Activity' }).click();
+    const event = page.locator('.activity-event').first();
+    await expect(event).toContainText('Assignees');
+    await expect(event).toContainText('Alex Chen, Sam Patel → Alex Chen');
+    await expect(event).not.toContainText("['Alex Chen', 'Sam Patel']");
+  });
+
+  test('activity events are paginated with newest events first', async ({ appPage: page }) => {
+    const taskId = await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).getAttribute('data-task-id');
+
+    const statuses = await page.evaluate(async ({ taskId }) => {
+      const token = document.cookie.split('; ').find((row) => row.startsWith('csrftoken='))?.split('=')[1] || '';
+      const results = [];
+      for (let number = 1; number <= 26; number += 1) {
+        const response = await fetch(`/tasks/${taskId}/update/`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'X-CSRFToken': decodeURIComponent(token), 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ title: `Pagination event ${String(number).padStart(2, '0')}` }),
+        });
+        results.push(response.status);
+        await response.text();
+      }
+      return results;
+    }, { taskId });
+    expect(statuses).toEqual(Array(26).fill(200));
+
+    await page.goto('/activity/');
+    await expect(page.locator('.activity-event')).toHaveCount(25);
+    await expect(page.locator('.activity-event').first()).toContainText('Pagination event 26');
+
+    const pagination = page.getByRole('navigation', { name: 'Activity pagination' });
+    await expect(pagination.locator('.join')).toBeVisible();
+    await expect(pagination.locator('[aria-current=page]')).toHaveText('1');
+    await expect(pagination.locator('[aria-current=page]')).toHaveClass(/\bbtn-active\b/);
+    await expect(pagination.getByRole('link', { name: '2', exact: true })).toHaveAttribute('href', '/activity/?page=2');
+
+    await pagination.getByRole('link', { name: 'Next' }).click();
+    await expect(page).toHaveURL('/activity/?page=2');
+    await expect(page.locator('.activity-event')).toHaveCount(1);
+    await expect(page.locator('.activity-event').first()).toContainText('Pagination event 01');
+    await expect(pagination.locator('[aria-current=page]')).toHaveText('2');
+    await expect(pagination.getByRole('link', { name: 'Previous' })).toHaveAttribute('href', '/activity/?page=1');
+  });
+
+  test('activity event text is translated to German', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const taskId = await bar.getAttribute('data-task-id');
+    const currentEnd = await bar.getAttribute('data-end');
+    const nextEnd = await page.evaluate((iso) => {
+      const date = new Date(`${iso}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() + 1);
+      return date.toISOString().slice(0, 10);
+    }, currentEnd);
+
+    const status = await page.evaluate(async ({ taskId, nextEnd }) => {
+      const token = document.cookie.split('; ').find((row) => row.startsWith('csrftoken='))?.split('=')[1] || '';
+      const response = await fetch(`/tasks/${taskId}/resize/end/`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-CSRFToken': decodeURIComponent(token), 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ end: nextEnd }),
+      });
+      return response.status;
+    }, { taskId, nextEnd });
+    expect(status).toBe(200);
+
+    await page.getByRole('link', { name: 'Activity' }).click();
+    await page.locator('.lang-btn', { hasText: 'DE' }).click();
+    const event = page.locator('.activity-event[data-action="task.resized"]').first();
+    await expect(page.getByRole('heading', { name: 'Aktivität' })).toBeVisible();
+    await expect(event.locator('td').nth(1)).toHaveText('demo');
+    await expect(event).toContainText('Dauer der Aufgabe Migrate /users endpoints geändert');
+    await expect(event).toContainText('Ende');
+  });
+});
+
+// =============================================================================
+// Topbar responsiveness
+// =============================================================================
+test.describe('topbar responsiveness', () => {
+  test('the topbar fits within a narrow viewport without horizontal overflow', async ({ appPage: page }) => {
+    // 500px is a realistic phone landscape / very-narrow window. Default
+    // layout overflows — check both the topbar and the page itself.
+    await page.setViewportSize({ width: 500, height: 800 });
+    const info = await page.evaluate(() => ({
+      pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      topbarOverflow: document.getElementById('topbar').scrollWidth - document.getElementById('topbar').clientWidth,
+    }));
+    expect(info.topbarOverflow).toBeLessThanOrEqual(1);
+    expect(info.pageOverflow).toBeLessThanOrEqual(1);
+  });
+
+  test('essential topbar controls remain visible at narrow widths', async ({ appPage: page }) => {
+    await page.setViewportSize({ width: 500, height: 800 });
+    await expect(page.locator('#zoom-controls')).toHaveCount(0);
+    await expect(page.locator('button:has-text("Today")')).toBeVisible();
+  });
+});
+
+// =============================================================================
+// Chart structure
+// =============================================================================
+test.describe('chart structure', () => {
+  test('seed renders 3 projects, 8 task bars, 2 milestones, 6 dep arrows', async ({ appPage: page }) => {
+    await expect(page.locator('.left-cell.proj')).toHaveCount(3);
+    await expect(page.locator('.bar')).toHaveCount(8);
+    // Milestones: 2 in chart rows (one diamond each in their project's header row).
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(2);
+    // Dep arrows: 6, each rendered as one .hit (interactive) + one visible path.
+    // Hit paths are easy to count.
+    await expect(page.locator('#arrows .hit')).toHaveCount(6);
+  });
+
+  test('warns unfinished projects without a future milestone', async ({ appPage: page }) => {
+    const warnings = page.locator('.future-milestone-warning');
+    await expect(warnings).toHaveCount(1);
+    await expect(page.locator('.left-cell.proj', { hasText: 'Infra hardening' }).locator('.future-milestone-warning')).toBeVisible();
+    await expect(warnings).toHaveAttribute('aria-label', 'No future milestone');
+
+    // Finished projects do not need a future milestone and must not be warned.
+    await page.locator('.left-cell.proj', { hasText: 'Infra hardening' }).click();
+    await page.waitForSelector('#project-popover');
+    await page.click('#pp-toggle-complete');
+    await page.click('#show-completed-toggle');
+    await expect(page.locator('.left-cell.proj.completed', { hasText: 'Infra hardening' }).locator('.future-milestone-warning')).toHaveCount(0);
+  });
+
+  test('project groups use subtle header accents without tinting task rows', async ({ appPage: page }) => {
+    const styles = await page.evaluate(() => {
+      const project = document.querySelector('.left-cell.proj');
+      const projectId = project.dataset.projectId;
+      const task = document.querySelector(`.left-cell.task[data-project-id="${projectId}"]`);
+      const projectTimeline = document.querySelector(`.chart-row.proj[data-project-id="${projectId}"]`);
+      const taskTimeline = document.querySelector(`.chart-row[data-task-id][data-project-id="${projectId}"]`);
+      const baseLeft = getComputedStyle(document.querySelector('.corner')).backgroundColor;
+      const baseTimeline = getComputedStyle(document.querySelector('.chart-row.add-project-spacer')).backgroundColor;
+      return {
+        projectColor: getComputedStyle(project).getPropertyValue('--project-color').trim(),
+        taskProjectColor: getComputedStyle(task).getPropertyValue('--project-color').trim(),
+        railWidth: parseFloat(getComputedStyle(project, '::before').width),
+        taskRailWidth: parseFloat(getComputedStyle(task, '::before').width),
+        projectBackground: getComputedStyle(project).backgroundColor,
+        taskBackground: getComputedStyle(task).backgroundColor,
+        projectTimelineBackground: getComputedStyle(projectTimeline).backgroundColor,
+        taskTimelineBackground: getComputedStyle(taskTimeline).backgroundColor,
+        swatchBg: getComputedStyle(project.querySelector('.swatch')).backgroundColor,
+        baseLeft,
+        baseTimeline,
+      };
+    });
+
+    expect(styles.projectColor).toBe('#3b82f6');
+    expect(styles.taskProjectColor).toBe(styles.projectColor);
+    expect(styles.railWidth).toBe(4);
+    expect(styles.taskRailWidth).toBeLessThanOrEqual(2);
+    expect(styles.projectBackground).not.toBe(styles.baseLeft);
+    expect(styles.projectTimelineBackground).not.toBe(styles.baseTimeline);
+    expect(styles.taskBackground).toBe(styles.baseLeft);
+    expect(styles.taskTimelineBackground).toBe(styles.baseTimeline);
+    expect(styles.swatchBg).toBe('rgb(59, 130, 246)');
+  });
+
+  test('team filter limits project view to tasks assigned to selected teams', async ({ appPage: page }) => {
+    await page.locator('#team-filter summary').click();
+    await page.locator('#team-filter .team-filter-option', { hasText: 'Design' }).click();
+
+    await expect(page.locator('#team-filter summary')).toContainText('Teams (1)');
+    await expect(page.locator('#team-filter .team-filter-option.active', { hasText: 'Design' })).toHaveCount(1);
+    await expect(page.locator('.left-cell.proj')).toHaveCount(2);
+    await expect(page.locator('.left-cell.proj', { hasText: 'API Migration' })).toHaveCount(0);
+    await expect(page.locator('.left-cell.proj', { hasText: 'Onboarding revamp' })).toBeVisible();
+    await expect(page.locator('.left-cell.proj', { hasText: 'Infra hardening' })).toBeVisible();
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(4);
+    await expect(page.locator('#arrows .hit')).toHaveCount(2);
+
+    await page.locator('#team-filter summary').click();
+    await page.locator('#team-filter .team-filter-option', { hasText: 'Design' }).click();
+    await expect(page.locator('.left-cell.proj')).toHaveCount(3);
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(8);
+  });
+
+  test('team filter includes entire projects owned by people on the selected team', async ({ appPage: page }) => {
+    const apiProject = page.locator('.project-group').filter({ hasText: 'API Migration' });
+    await apiProject.locator('.left-cell.proj').click();
+    const responsible = page.locator('#project-responsible-people');
+    const rileyValue = await responsible.locator('option', { hasText: 'Riley Wong' }).getAttribute('value');
+    await responsible.selectOption(rileyValue);
+    await page.click('#project-popover button[type=submit]');
+    await expect(page.locator('#project-popover')).toHaveCount(0);
+
+    await page.locator('#team-filter summary').click();
+    await page.locator('#team-filter .team-filter-option', { hasText: 'Design' }).click();
+
+    // The task count only changes after the server-rendered chart patch lands.
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(7);
+    await expect(page.locator('.left-cell.proj')).toHaveCount(3);
+    await expect(page.locator('.left-cell.proj', { hasText: 'API Migration' })).toBeVisible();
+    await expect(apiProject.locator('.left-cell.task:visible')).toHaveCount(3);
+  });
+
+  test('creating a project under a team filter warns that it is hidden and can clear the filter', async ({ appPage: page }) => {
+    await page.locator('#team-filter summary').click();
+    await page.locator('#team-filter .team-filter-option', { hasText: 'Design' }).click();
+    await expect(page.locator('.left-cell.proj')).toHaveCount(2);
+
+    await page.locator('.add-project-row').last().click();
+
+    const toast = page.locator('#toast-slot .team-filter-project-toast');
+    await expect(toast).toBeVisible();
+    await expect(toast).toContainText('Project created, but it’s hidden by the active team filter.');
+    await expect(toast).toHaveCSS('background-color', 'rgb(26, 26, 26)');
+    await expect(toast).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await expect(page.locator('#team-filter summary')).toContainText('Teams (1)');
+    await expect(page.locator('.left-cell.proj')).toHaveCount(2);
+
+    await toast.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(toast).toHaveCount(0);
+    await expect(page.locator('#team-filter summary')).toContainText('Teams (1)');
+
+    await page.locator('.add-project-row').last().click();
+    await expect(toast).toBeVisible();
+    await toast.getByRole('button', { name: 'Clear team filter' }).click();
+    await expect(page.locator('#team-filter summary')).toHaveText('Teams');
+    await expect(page.locator('.left-cell.proj')).toHaveCount(5);
+    await expect(page.locator('.left-cell.proj', { hasText: 'New project' })).toHaveCount(2);
+    await expect(page.locator('#toast-slot .nano-toast')).toHaveCount(0);
+  });
+
+  test('every dep arrow terminates on its target bar (y-aligned)', async ({ appPage: page }) => {
+    // Each .hit path ends at the LEFT edge of its successor bar. The end-y of
+    // the path (last L command) must land inside the target bar's vertical
+    // bounds, otherwise the arrow points to empty space — the regression we
+    // saw when the add-project-spacer row offset everything by row_h.
+    const info = await page.evaluate(() => {
+      const grid = document.getElementById('grid-scroll');
+      const gridRect = grid.getBoundingClientRect();
+      const arrowsRect = document.getElementById('arrows').getBoundingClientRect();
+      // Overlay is offset from grid by axis_h + left_w; convert SVG-y to grid-y
+      // by adding the SVG's top relative to the grid.
+      const yOffset = arrowsRect.top - gridRect.top + grid.scrollTop;
+      const results = [];
+      for (const hit of document.querySelectorAll('#arrows .hit[data-dep]')) {
+        const d = hit.getAttribute('d') || '';
+        // Last L command pair gives the arrow tip — "L tx ty" at end of path.
+        const m = d.match(/L\s+([\d.\-]+)\s+([\d.\-]+)\s*$/);
+        if (!m) continue;
+        const tipY = parseFloat(m[2]) + yOffset;
+        const [, toId] = hit.dataset.dep.split('-');
+        const bar = document.querySelector(`.bar[data-task-id="${toId}"], [id="bar-${toId}"]`);
+        if (!bar) continue;
+        const br = bar.getBoundingClientRect();
+        const barCenterY = (br.top + br.bottom) / 2 - gridRect.top + grid.scrollTop;
+        results.push({ dep: hit.dataset.dep, tipY, barTop: br.top - gridRect.top + grid.scrollTop,
+                       barBottom: br.bottom - gridRect.top + grid.scrollTop, barCenterY });
+      }
+      return results;
+    });
+    expect(info.length).toBeGreaterThan(0);
+    for (const r of info) {
+      expect(r.tipY, `dep ${r.dep} tip-y=${r.tipY} outside bar [${r.barTop},${r.barBottom}]`)
+        .toBeGreaterThanOrEqual(r.barTop - 1);
+      expect(r.tipY, `dep ${r.dep} tip-y=${r.tipY} outside bar [${r.barTop},${r.barBottom}]`)
+        .toBeLessThanOrEqual(r.barBottom + 1);
+    }
+  });
+
+  test('bars on a light project background use dark text (contrast)', async ({ appPage: page }) => {
+    // Demo seeds the Infra hardening project with #f59e0b (amber). Its bars
+    // need dark text — white text on amber fails contrast.
+    const bar = page.locator('.bar', { hasText: 'Audit IAM policies' });
+    const color = await bar.evaluate(el => getComputedStyle(el).color);
+    const m = color.match(/rgb(?:a)?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/);
+    expect(m).not.toBeNull();
+    const lum = (Number(m[1]) + Number(m[2]) + Number(m[3])) / (3 * 255);
+    expect(lum).toBeLessThan(0.5);  // dark text
+  });
+
+  test('planned bars keep full-opacity text (no whole-bar dimming)', async ({ appPage: page }) => {
+    // Demo: "Terraform module rewrites" is a planned task on the amber project.
+    // The fade should be applied to the background only, not the text.
+    const bar = page.locator('.bar', { hasText: 'Terraform module rewrites' });
+    const opacity = await bar.evaluate(el => parseFloat(getComputedStyle(el).opacity));
+    expect(opacity).toBeGreaterThan(0.95);
+  });
+
+  test('bars on a dark project background still use light text', async ({ appPage: page }) => {
+    // API Migration is #3b82f6 (blue), dark — white text expected.
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const color = await bar.evaluate(el => getComputedStyle(el).color);
+    const m = color.match(/rgb(?:a)?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/);
+    expect(m).not.toBeNull();
+    const lum = (Number(m[1]) + Number(m[2]) + Number(m[3])) / (3 * 255);
+    expect(lum).toBeGreaterThan(0.5);  // light text
+  });
+
+  test('dragging empty timeline space pans the chart with grab cursors', async ({ appPage: page }) => {
+    await page.setViewportSize({ width: 1280, height: 360 });
+    const blankRow = page.locator('.chart-row.add-project-spacer').last();
+    await blankRow.scrollIntoViewIfNeeded();
+    await expect(blankRow).toHaveCSS('cursor', 'grab');
+
+    const start = await page.evaluate(() => {
+      const sc = document.getElementById('grid-scroll');
+      const maxLeft = sc.scrollWidth - sc.clientWidth;
+      sc.scrollLeft = Math.min(maxLeft - 150, Math.max(150, maxLeft / 2));
+      sc.scrollTop = sc.scrollHeight - sc.clientHeight;
+      return { left: sc.scrollLeft, top: sc.scrollTop };
+    });
+    expect(start.left).toBeGreaterThan(100);
+    expect(start.top).toBeGreaterThan(50);
+
+    const scBox = await page.locator('#grid-scroll').boundingBox();
+    const rowBox = await blankRow.boundingBox();
+    const x = scBox.x + scBox.width - 80;
+    const y = rowBox.y + rowBox.height / 2;
+
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await expect(blankRow).toHaveCSS('cursor', 'grabbing');
+    await page.mouse.move(x - 100, y + 50, { steps: 8 });
+
+    const moved = await page.evaluate(() => {
+      const sc = document.getElementById('grid-scroll');
+      return { left: sc.scrollLeft, top: sc.scrollTop };
+    });
+    expect(moved.left).toBeGreaterThan(start.left + 90);
+    expect(moved.top).toBeLessThan(start.top - 40);
+
+    await page.mouse.up();
+    await expect(blankRow).toHaveCSS('cursor', 'grab');
+  });
+
+  test('the sidebar (sticky-left column) stays visible at any horizontal scroll position', async ({ appPage: page }) => {
+    // Scroll all the way to the right edge of the chart.
+    await page.evaluate(() => {
+      const sc = document.getElementById('grid-scroll');
+      sc.scrollLeft = sc.scrollWidth - sc.clientWidth;
+    });
+    // The first sticky-left cell should still be anchored at the left edge
+    // of the drawer-content area (offset by the 220px app sidebar).
+    const cell = page.locator('.left-cell').first();
+    const box = await cell.boundingBox();
+    const sidebarW = await page.evaluate(() =>
+      parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--app-sidebar-w')) || 0
+    );
+    expect(box.x).toBeGreaterThan(sidebarW - 2);
+    expect(box.x).toBeLessThan(sidebarW + 4);
+  });
+
+  test('the sidebar width can be resized by dragging the resizer handle', async ({ appPage: page }) => {
+    const widthVar = () => page.evaluate(() =>
+      parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--left-w'))
+    );
+    expect(await widthVar()).toBe(240);
+
+    const resizer = page.locator('#sidebar-resizer');
+    await expect(resizer).toBeVisible();
+    const box = await resizer.boundingBox();
+    const startX = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+
+    // Drag right by 80px.
+    await page.mouse.move(startX, y);
+    await page.mouse.down();
+    await page.mouse.move(startX + 80, y, { steps: 10 });
+    await page.mouse.up();
+
+    await page.waitForFunction(() => {
+      const w = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--left-w'));
+      return w >= 315 && w <= 325;
+    });
+
+    // Sticky left cell width follows the variable.
+    const cellWidth = await page.locator('.left-cell').first().evaluate(el => el.getBoundingClientRect().width);
+    expect(cellWidth).toBeGreaterThan(310);
+    expect(cellWidth).toBeLessThan(330);
+  });
+
+  test('the sidebar width persists across reloads (session)', async ({ appPage: page }) => {
+    const resizer = page.locator('#sidebar-resizer');
+    const box = await resizer.boundingBox();
+    const startX = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+
+    const saved = page.waitForResponse(response =>
+      response.url().includes('/ui/sidebar-width/') && response.status() === 204
+    );
+    await page.mouse.move(startX, y);
+    await page.mouse.down();
+    await page.mouse.move(startX + 60, y, { steps: 10 });
+    await page.mouse.up();
+    await saved;
+
+    await page.route('**/static/js/nano.js', route => route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: '',
+    }));
+    await page.reload();
+    const w = await page.evaluate(() =>
+      parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--left-w'))
+    );
+    expect(w).toBe(300);
+  });
+
+  test('the sidebar resize handle clamps to a minimum width', async ({ appPage: page }) => {
+    const resizer = page.locator('#sidebar-resizer');
+    const box = await resizer.boundingBox();
+    const startX = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+
+    // Drag far to the left — past zero — and confirm the width clamps.
+    await page.mouse.move(startX, y);
+    await page.mouse.down();
+    await page.mouse.move(startX - 500, y, { steps: 10 });
+    await page.mouse.up();
+
+    const w = await page.evaluate(() =>
+      parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--left-w'))
+    );
+    expect(w).toBeGreaterThanOrEqual(120);
+    expect(w).toBeLessThanOrEqual(160);
+  });
+
+  test('the sidebar width can be resized via a touch drag', async ({ appPage: page }) => {
+    // Touch devices don't fire mousedown/mousemove/mouseup for finger drags —
+    // only pointer events (and touch events). Verify the gesture works for
+    // pointerType='touch' so the resizer is usable on tablets/phones.
+    const box = await page.locator('#sidebar-resizer').boundingBox();
+    const startX = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+
+    await page.evaluate(({ sx, sy, ex }) => {
+      const target = document.getElementById('sidebar-resizer');
+      const make = (type, x, yy) => new PointerEvent(type, {
+        pointerType: 'touch', clientX: x, clientY: yy,
+        isPrimary: true, button: 0, bubbles: true, cancelable: true,
+      });
+      target.dispatchEvent(make('pointerdown', sx, sy));
+      document.dispatchEvent(make('pointermove', ex, sy));
+      document.dispatchEvent(make('pointerup', ex, sy));
+    }, { sx: startX, sy: y, ex: startX + 80 });
+
+    await page.waitForFunction(() => {
+      const w = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--left-w'));
+      return w >= 315 && w <= 325;
+    });
+  });
+
+  test('the project header row stays visible when scrolling vertically past its tasks', async ({ appPage: page }) => {
+    // Make the chart taller than the viewport so vertical scroll engages.
+    await page.setViewportSize({ width: 1280, height: 360 });
+    // Scroll past the first project's task rows.
+    await page.evaluate(() => {
+      document.getElementById('grid-scroll').scrollTop = 200;
+    });
+    // The currently-relevant project header row should still be near the top
+    // of the chart area (under the time axis), not pushed off-screen.
+    const proj = page.locator('.left-cell.proj').first();
+    const box = await proj.boundingBox();
+    // topbar (52) + axis (48) = 100; sticky should land just below.
+    expect(box.y).toBeGreaterThan(80);
+    expect(box.y).toBeLessThan(140);
+  });
+
+  test('today line is visible somewhere on the chart', async ({ appPage: page }) => {
+    await expect(page.locator('#today-line')).toBeVisible();
+  });
+
+  test('today line follows the current time within the day', async ({ appPage: page }) => {
+    await expect(page.locator('#today-line')).toBeVisible();
+
+    const offsetWithinDay = await page.evaluate(() => {
+      const line = document.getElementById('today-line');
+      const ppd = parseFloat(document.getElementById('grid-scroll').dataset.pxPerDay);
+      const x = parseFloat(line.style.left);
+      return x - Math.floor(x / ppd) * ppd;
+    });
+
+    expect(offsetWithinDay).toBeGreaterThan(0.01);
+  });
+
+  test('today line height matches chart content (not the 9999px sentinel)', async ({ appPage: page }) => {
+    const lineHeight = await page.locator('#today-line').evaluate(
+      el => parseFloat(getComputedStyle(el).height)
+    );
+    const rowsHeight = await page.evaluate(() => {
+      let total = 0;
+      for (const r of document.querySelectorAll('.chart-row')) total += r.offsetHeight;
+      return total;
+    });
+    // Allow a small tolerance for rounding / borders, but reject the
+    // sentinel value (9999) which extends far past the chart content.
+    expect(lineHeight).toBeLessThanOrEqual(rowsHeight + 8);
+    expect(lineHeight).toBeGreaterThan(rowsHeight - 8);
+  });
+
+  test('dependency arrows paint above project-header rows (cross-project deps stay visible)', async ({ appPage: page }) => {
+    // chart-row.proj has its own gray background and a z-index; if the
+    // arrows overlay sits below that z-index, any arrow whose route passes
+    // through a project header row vanishes behind the gray bg.
+    const overlayZ = await page.locator('#overlay').evaluate(
+      el => parseInt(getComputedStyle(el).zIndex, 10) || 0
+    );
+    const projRowZ = await page.locator('.chart-row.proj').first().evaluate(
+      el => parseInt(getComputedStyle(el).zIndex, 10) || 0
+    );
+    expect(overlayZ).toBeGreaterThanOrEqual(projRowZ);
+  });
+
+  test('the sticky sidebar paints above the arrows/today overlay', async ({ appPage: page }) => {
+    // Counterpart to the test above: overlay needs to sit *above* the
+    // chart-row backgrounds but *below* the sticky-left sidebar, otherwise
+    // the SVG arrows (overflow:visible) and today-line bleed over the
+    // sidebar when the chart is scrolled horizontally.
+    const overlayZ = await page.locator('#overlay').evaluate(
+      el => parseInt(getComputedStyle(el).zIndex, 10) || 0
+    );
+    const taskCellZ = await page.locator('.left-cell.task').first().evaluate(
+      el => parseInt(getComputedStyle(el).zIndex, 10) || 0
+    );
+    const projCellZ = await page.locator('.left-cell.proj').first().evaluate(
+      el => parseInt(getComputedStyle(el).zIndex, 10) || 0
+    );
+    expect(taskCellZ).toBeGreaterThan(overlayZ);
+    expect(projCellZ).toBeGreaterThan(overlayZ);
+  });
+
+  test('arrows SVG height matches chart content (not the 9999px sentinel)', async ({ appPage: page }) => {
+    const svgHeight = await page.locator('#arrows').evaluate(
+      el => el.getBoundingClientRect().height
+    );
+    const rowsHeight = await page.evaluate(() => {
+      let total = 0;
+      for (const r of document.querySelectorAll('.chart-row')) total += r.offsetHeight;
+      return total;
+    });
+    expect(svgHeight).toBeLessThanOrEqual(rowsHeight + 8);
+    expect(svgHeight).toBeGreaterThan(rowsHeight - 8);
+  });
+
+  test('day zoom uses year, month, week, and day axis rows with workdays distinct', async ({ appPage: page }) => {
+    await page.goto('/?zoom=day');
+    await expect(page.locator('#time-axis.day-axis')).toBeVisible();
+    await expect(page.locator('#time-axis .axis-year').first()).toBeVisible();
+    await expect(page.locator('#time-axis .axis-month').first()).toBeVisible();
+    await expect(page.locator('#time-axis .axis-week').first()).toBeVisible();
+    await expect(page.locator('#time-axis .axis-day').first()).toBeVisible();
+
+    const classes = await page.locator('#time-axis .axis-day').evaluateAll(days => ({
+      workdays: days.filter(day => !day.classList.contains('weekend')).length,
+      weekends: days.filter(day => day.classList.contains('weekend')).length,
+      twoLineLabels: days.every(day => day.querySelector('.axis-day-name') && day.querySelector('.axis-day-number')),
+      dayNames: days.map(day => day.querySelector('.axis-day-name')?.textContent?.trim()),
+    }));
+    expect(classes.workdays).toBeGreaterThan(0);
+    expect(classes.weekends).toBeGreaterThan(0);
+    expect(classes.twoLineLabels).toBe(true);
+    expect(classes.dayNames).toEqual(expect.arrayContaining(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']));
+  });
+
+  test('legacy zoom URLs still render at day density without zoom buttons', async ({ appPage: page }) => {
+    await expect(page.locator('#zoom-controls')).toHaveCount(0);
+    expect(await page.locator('#grid-scroll').evaluate(
+      el => parseFloat(el.dataset.pxPerDay)
+    )).toBe(36);
+
+    await page.goto('/?zoom=week');
+    await expect(page.locator('#zoom-controls')).toHaveCount(0);
+    expect(await page.locator('#grid-scroll').evaluate(
+      el => parseFloat(el.dataset.pxPerDay)
+    )).toBe(36);
+  });
+
+  test('the px-per-day slider adjusts the day chart density', async ({ appPage: page }) => {
+    expect(await page.locator('#grid-scroll').evaluate(
+      el => parseFloat(el.dataset.pxPerDay)
+    )).toBe(36);
+
+    const slider = page.locator('#zoom-slider');
+    await expect(slider).toBeVisible();
+    expect(await slider.getAttribute('min')).toBe('18');
+    expect(await slider.getAttribute('max')).toBe('72');
+    expect(await slider.getAttribute('step')).toBe('1');
+
+    // Drag slider to its max and let the SSE patch land.
+    await slider.evaluate(el => {
+      el.value = el.max;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.waitForFunction(
+      () => parseFloat(document.getElementById('grid-scroll').dataset.pxPerDay) === 72,
+      null,
+      { timeout: 5000 }
+    );
+  });
+
+  test('scrolling the wheel over the slider nudges its value', async ({ appPage: page }) => {
+    const slider = page.locator('#zoom-slider');
+    await slider.hover();
+    const before = parseFloat(await slider.inputValue());
+
+    // Scroll up — value should rise (more zoom-in).
+    await page.mouse.wheel(0, -100);
+    await expect
+      .poll(async () => parseFloat(await slider.inputValue()), { timeout: 2000 })
+      .toBeGreaterThan(before);
+
+    const after = parseFloat(await slider.inputValue());
+    // Scroll down — value should drop again.
+    await page.mouse.wheel(0, 100);
+    await expect
+      .poll(async () => parseFloat(await slider.inputValue()), { timeout: 2000 })
+      .toBeLessThan(after);
+  });
+
+  test('the slider remembers the day density across legacy zoom URLs', async ({ appPage: page }) => {
+    await page.locator('#zoom-slider').evaluate(el => {
+      el.value = el.max;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.waitForFunction(
+      () => parseFloat(document.getElementById('grid-scroll').dataset.pxPerDay) === 72,
+      null, { timeout: 5000 }
+    );
+
+    await page.goto('/?zoom=week');
+    await expect(page.locator('#zoom-controls')).toHaveCount(0);
+    expect(await page.locator('#zoom-slider').inputValue()).toBe('72');
+    expect(await page.locator('#grid-scroll').evaluate(
+      el => parseFloat(el.dataset.pxPerDay)
+    )).toBe(72);
+  });
+});
+
+// =============================================================================
+// Project collapse (client-side via Datastar signals)
+// =============================================================================
+test.describe('project collapse', () => {
+  test('clicking the chevron on a project header hides its task rows', async ({ appPage: page }) => {
+    // Seed: 8 task rows total. "API Migration" owns 3 of them.
+    // All rows are always in the DOM; collapsed rows get display:none.
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(8);
+
+    const header = page.locator('.left-cell.proj', { hasText: 'API Migration' });
+    await header.locator('.collapse-toggle').click();
+
+    // Client-side toggle is instant — no SSE round-trip.
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(5);
+
+    // Header itself stays visible.
+    await expect(page.locator('.left-cell.proj', { hasText: 'API Migration' })).toBeVisible();
+
+    // The popover should NOT have opened — clicking the chevron is a different
+    // gesture from clicking the header label.
+    await expect(page.locator('#project-popover')).toHaveCount(0);
+  });
+
+  test('clicking the chevron again expands the project', async ({ appPage: page }) => {
+    const header = page.locator('.left-cell.proj', { hasText: 'API Migration' });
+    await header.locator('.collapse-toggle').click();
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(5);
+
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' })
+      .locator('.collapse-toggle').click();
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(8);
+  });
+
+  test('clicking the project header label still opens the edit popover', async ({ appPage: page }) => {
+    // The chevron must not steal clicks from the rest of the row — the existing
+    // "click row to edit" gesture still has to work.
+    const header = page.locator('.left-cell.proj', { hasText: 'API Migration' });
+    await header.locator('.name').click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+  });
+
+  test('arrows touching a collapsed project are hidden', async ({ appPage: page }) => {
+    // Seed has 6 dep arrows; collapsing API Migration hides arrows whose
+    // endpoints are in the collapsed project.
+    await expect(page.locator('#arrows .hit:visible')).toHaveCount(6);
+
+    const header = page.locator('.left-cell.proj', { hasText: 'API Migration' });
+    await header.locator('.collapse-toggle').click();
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(5);
+
+    const afterArrows = await page.locator('#arrows .hit:visible').count();
+    expect(afterArrows).toBeLessThan(6);
+  });
+
+  test('collapse-all button hides all task rows, then expand-all restores them', async ({ appPage: page }) => {
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(8);
+
+    const btn = page.locator('#collapse-all-btn');
+    await expect(btn).toHaveText('Collapse all');
+    await btn.click();
+
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(0);
+    await expect(btn).toHaveText('Expand all');
+
+    await btn.click();
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(8);
+    await expect(btn).toHaveText('Collapse all');
+  });
+});
+
+
+// =============================================================================
+// Project sorting
+// =============================================================================
+test.describe('project sorting', () => {
+  test('sorting controls stay inside the project sidebar at its minimum width', async ({ appPage: page }) => {
+    await page.locator('.lang-btn', { hasText: 'DE' }).click();
+    await expect(page.locator('#collapse-all-btn > span')).toHaveText('Alle einklappen');
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--left-w', '140px');
+    });
+
+    const bounds = await page.evaluate(() => {
+      const corner = document.querySelector('.corner').getBoundingClientRect();
+      const sort = document.getElementById('project-sort-toggle').getBoundingClientRect();
+      const collapseLabel = document.querySelector('#collapse-all-btn > span');
+      return {
+        cornerRight: corner.right,
+        sortRight: sort.right,
+        collapseLabelOverflow: getComputedStyle(collapseLabel).textOverflow,
+        collapseLabelIsClipped: collapseLabel.scrollWidth > collapseLabel.clientWidth,
+      };
+    });
+    expect(bounds.sortRight).toBeLessThanOrEqual(bounds.cornerRight);
+    expect(bounds.collapseLabelOverflow).toBe('ellipsis');
+    expect(bounds.collapseLabelIsClipped).toBe(true);
+  });
+
+  test('SortableJS project dragging does not change the horizontal timeline position', async ({ appPage: page }) => {
+    await page.locator('#project-sort-toggle').click();
+    const scroll = page.locator('#grid-scroll');
+    await scroll.evaluate(el => { el.scrollLeft = 200; });
+    const before = await scroll.evaluate(el => el.scrollLeft);
+
+    const source = page.locator('.left-cell.proj').first().locator('.project-drag-handle');
+    const target = page.locator('.left-cell.proj').nth(1);
+    const sourceBox = await source.boundingBox();
+    const targetBox = await target.boundingBox();
+    const scrollBox = await scroll.boundingBox();
+    await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(scrollBox.x + scrollBox.width - 2, targetBox.y + targetBox.height / 2, { steps: 10 });
+    await page.waitForTimeout(400);
+    const duringDrag = await scroll.evaluate(el => el.scrollLeft);
+    await page.mouse.up();
+
+    expect(duringDrag).toBe(before);
+    await expect.poll(() => scroll.evaluate(el => el.scrollLeft)).toBe(before);
+  });
+
+  test('dedicated sort mode reorders projects by drag and drop and persists the order', async ({ appPage: page }) => {
+    const names = page.locator('.left-cell.proj .name');
+    const initialOrder = await names.allTextContents();
+    const expectedOrder = [initialOrder.at(-1), ...initialOrder.slice(0, -1)];
+
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(8);
+    await expect(page.locator('.project-drag-handle:visible')).toHaveCount(0);
+    await page.locator('#project-sort-toggle').click();
+    await expect(page.locator('#project-sort-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(0);
+    await expect(page.locator('.project-drag-handle:visible')).toHaveCount(initialOrder.length);
+    await expect(page.locator('.collapse-toggle:visible')).toHaveCount(0);
+    await expect(page.locator('#collapse-all-btn')).toBeHidden();
+    expect(await page.evaluate(() => typeof window.Sortable)).toBe('function');
+    expect(await page.evaluate(() => Boolean(window.Sortable.get(document.getElementById('grid'))))).toBe(true);
+
+    await names.first().click();
+    await expect(page.locator('#project-popover')).toHaveCount(0);
+
+    const source = page.locator('.left-cell.proj').last().locator('.project-drag-handle');
+    const target = page.locator('.left-cell.proj').first();
+    const reorderResponse = page.waitForResponse(response =>
+      response.url().includes('/projects/reorder/') && response.request().method() === 'POST'
+    );
+    const sourceBox = await source.boundingBox();
+    const targetBox = await target.boundingBox();
+    await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + 2, { steps: 10 });
+    await page.waitForTimeout(200);
+    await page.mouse.up();
+    expect((await reorderResponse).status()).toBe(200);
+
+    await expect.poll(() => names.allTextContents()).toEqual(expectedOrder);
+    await expect(page.locator('#project-sort-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.project-drag-handle:visible')).toHaveCount(initialOrder.length);
+    await page.locator('#project-sort-toggle').click();
+    await expect(page.locator('.project-drag-handle:visible')).toHaveCount(0);
+    await expect(page.locator('.collapse-toggle:visible')).toHaveCount(initialOrder.length);
+    await expect(page.locator('#collapse-all-btn')).toBeVisible();
+
+    await page.reload();
+    await expect(names).toHaveText(expectedOrder);
+  });
+});
+
+
+// =============================================================================
+// Resource view
+// =============================================================================
+test.describe('resource view', () => {
+  test('shows person-grouped rows with correct task counts', async ({ appPage: page }) => {
+    await page.goto('/resources/');
+
+    // 3 people + 1 "Unassigned" = 4 header rows
+    await expect(page.locator('.left-cell.proj')).toHaveCount(4);
+    await expect(page.locator('.left-cell.proj', { hasText: 'Alex Chen' })).toBeVisible();
+    await expect(page.locator('.left-cell.proj', { hasText: 'Sam Patel' })).toBeVisible();
+    await expect(page.locator('.left-cell.proj', { hasText: 'Riley Wong' })).toBeVisible();
+    await expect(page.locator('.left-cell.proj', { hasText: 'Unassigned' })).toBeVisible();
+    await expect(page.locator('.left-cell.proj', { hasText: 'Alex Chen' }).locator('.team-badge')).toHaveText(['Backend', 'Infrastructure']);
+    await expect(page.locator('.left-cell.proj', { hasText: 'Sam Patel' }).locator('.team-badge')).toHaveText(['Backend']);
+
+    // Default filter hides "done" tasks. 7 non-done tasks → 10 bars
+    // Alex: t2,t7,t8=3  Sam: t2,t3,t5=3  Riley: t4,t5,t6,t8=4  Unassigned: 0
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(10);
+  });
+
+  test('no milestones in resource view', async ({ appPage: page }) => {
+    await page.goto('/resources/');
+    await expect(page.locator('.milestone')).toHaveCount(0);
+  });
+
+  test('status filter toggles hide and show tasks', async ({ appPage: page }) => {
+    await page.goto('/resources/');
+    // Default: Done is off, the two active date-derived statuses are on.
+    await expect(page.locator('#status-filter .status-chip.active')).toHaveCount(2);
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(10);
+
+    // Enable Done → all 11 bars visible
+    await page.locator('#status-filter .status-chip', { hasText: 'Done' }).click();
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(11);
+    await expect(page.locator('#status-filter .status-chip.active')).toHaveCount(3);
+
+    // Disable In progress → hides 4 bars (t2 under Alex+Sam, plus t4 and t7).
+    await page.locator('#status-filter .status-chip', { hasText: 'In progress' }).click();
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(7);
+    await expect(page.locator('#status-filter .status-chip.active')).toHaveCount(2);
+  });
+
+  test('team filter limits resource view to people in selected teams', async ({ appPage: page }) => {
+    await page.goto('/resources/');
+    await page.locator('#team-filter summary').click();
+    await page.locator('#team-filter .team-filter-option', { hasText: 'Backend' }).click();
+
+    await expect(page.locator('#team-filter summary')).toContainText('Teams (1)');
+    await expect(page.locator('.left-cell.proj')).toHaveCount(2);
+    await expect(page.locator('.left-cell.proj', { hasText: 'Alex Chen' })).toBeVisible();
+    await expect(page.locator('.left-cell.proj', { hasText: 'Sam Patel' })).toBeVisible();
+    await expect(page.locator('.left-cell.proj', { hasText: 'Riley Wong' })).toHaveCount(0);
+    await expect(page.locator('.left-cell.proj', { hasText: 'Unassigned' })).toHaveCount(0);
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(6);
+
+    await page.locator('#team-filter summary').click();
+    await page.locator('#team-filter .team-filter-option', { hasText: 'Backend' }).click();
+    await expect(page.locator('.left-cell.proj')).toHaveCount(4);
+    await expect(page.locator('.left-cell.task:visible')).toHaveCount(10);
+  });
+
+  test('no dependency arrows in resource view', async ({ appPage: page }) => {
+    await page.goto('/resources/');
+    await expect(page.locator('#arrows .hit')).toHaveCount(0);
+  });
+
+  test('view switch links navigate between views', async ({ appPage: page }) => {
+    const nav = page.locator('.drawer-side .menu');
+    // Start in project view
+    await expect(nav.locator('a.menu-active')).toHaveText(/Projects/);
+
+    // Click Resources
+    await nav.locator('a', { hasText: 'Resources' }).click();
+    await page.waitForURL('**/resources/');
+    await expect(nav.locator('a.menu-active')).toHaveText(/Resources/);
+    await expect(page.locator('.left-cell.proj', { hasText: 'Alex Chen' })).toBeVisible();
+
+    // Click back to Projects
+    await nav.locator('a', { hasText: 'Projects' }).click();
+    await page.waitForURL(/\/$/);
+    await expect(nav.locator('a.menu-active')).toHaveText(/Projects/);
+    await expect(page.locator('.left-cell.proj', { hasText: 'API Migration' })).toBeVisible();
+  });
+});
+
+
+// =============================================================================
+// Task detail
+// =============================================================================
+test.describe('detail page alignment', () => {
+  for (const kind of ['project', 'task']) {
+    test(`${kind} detail stays left aligned and fits the viewport`, async ({ appPage: page }) => {
+      const row = kind === 'task'
+        ? page.locator('.bar', { hasText: 'Migrate /users endpoints' })
+        : page.locator('.left-cell.proj', { hasText: 'API Migration' });
+      const id = await row.getAttribute(`data-${kind}-id`);
+      // A wide desktop exposes automatic centering beyond the content max-width.
+      for (const width of [1920, 720, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto('/projects/');
+        const reference = await page.locator('#project-library-page').evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          return { x: rect.x, contentX: rect.x + parseFloat(getComputedStyle(el).paddingLeft) };
+        });
+        await page.goto(`/${kind}s/${id}/`);
+        const detail = page.locator(`#${kind}-detail-page`);
+        await expect(detail).toBeVisible();
+        const bounds = await detail.boundingBox();
+        const section = await detail.locator(kind === 'project' ? 'header' : 'section').first().boundingBox();
+        expect(bounds.x).toBeCloseTo(reference.x, 0);
+        expect(section.x).toBeCloseTo(reference.contentX, 0);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+      }
+    });
+  }
+});
+
+test.describe('detail editor checkbox layout', () => {
+  for (const kind of ['task', 'project']) {
+    test(`${kind} detail checkboxes align with their labels without a fake checkbox container`, async ({ appPage: page }) => {
+      const row = kind === 'task'
+        ? page.locator('.bar', { hasText: 'Migrate /users endpoints' })
+        : page.locator('.left-cell.proj', { hasText: 'API Migration' });
+      const id = await row.getAttribute(`data-${kind}-id`);
+      await page.goto(`/${kind}s/${id}/`);
+      if (kind === 'project') await page.getByRole('link', { name: 'Project', exact: true }).click();
+      else await page.getByText('Edit task', { exact: true }).click();
+      const editor = page.locator(`#${kind}-detail-editor`);
+      const group = editor.getByRole('group', { name: kind === 'task' ? 'Assignees' : 'Responsible people', exact: true });
+      // Django's default widget repeats attrs.class on its outer div as well
+      // as the inputs. DaisyUI must style only real checkbox inputs.
+      await expect(group.locator('.checkbox:not(input)')).toHaveCount(0);
+      await expect(group.getByRole('checkbox')).toHaveCount(3);
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        for (const label of await group.locator('label').all()) {
+          const input = await label.getByRole('checkbox').boundingBox();
+          const text = await label.locator('span').boundingBox();
+          const bounds = await group.boundingBox();
+          expect(text.x).toBeGreaterThanOrEqual(input.x + input.width + 4);
+          expect(Math.abs((input.y + input.height / 2) - (text.y + text.height / 2))).toBeLessThan(2);
+          expect(input.y + input.height).toBeLessThanOrEqual(bounds.y + bounds.height);
+          expect(text.x + text.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+        }
+      }
+      const alex = group.getByRole('checkbox', { name: 'Alex Chen', exact: true });
+      const initiallyChecked = await alex.isChecked();
+      await group.getByText('Alex Chen', { exact: true }).click();
+      await expect(alex).toBeChecked({ checked: !initiallyChecked });
+      await editor.getByRole('button', { name: `Save ${kind}`, exact: true }).click();
+      await page.reload();
+      if (kind === 'project') await page.getByRole('link', { name: 'Project', exact: true }).click();
+      else await page.getByText('Edit task', { exact: true }).click();
+      await expect(alex).toBeChecked({ checked: !initiallyChecked });
+    });
+  }
+});
+
+
+test.describe('task detail editing', () => {
+  test('task detail saves edits in place and cascades dates to dependent tasks and milestones', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const id = await bar.getAttribute('data-task-id');
+    const end = await bar.getAttribute('data-end');
+    const successor = page.locator('.bar', { hasText: 'Cutover and deprecation' });
+    const successorId = await successor.getAttribute('data-task-id');
+    const successorEnd = await successor.getAttribute('data-end');
+    const shift = date => new Date(new Date(`${date}T00:00:00Z`).getTime() + 4 * 86400000).toISOString().slice(0, 10);
+    await page.goto(`/tasks/${id}/`);
+    await page.getByText('Edit task', { exact: true }).click();
+    const editor = page.locator('#task-detail-editor');
+    await editor.getByLabel('Title', { exact: true }).fill('Migrate users from the detail page');
+    await editor.getByLabel('Description', { exact: true }).fill('Verify permissions and migrate public traffic.');
+    await editor.getByLabel('End (exclusive)', { exact: true }).fill(shift(end));
+    await editor.getByLabel('Sam Patel', { exact: true }).uncheck();
+    await editor.getByRole('button', { name: 'Save task', exact: true }).click();
+    await expect(page).toHaveURL(`/tasks/${id}/`);
+    await expect(page.locator('#task-detail-page h1')).toHaveText('Migrate users from the detail page');
+    await expect(page.getByRole('status')).toHaveText('Task saved.');
+    await expect(page.locator('#task-detail-description')).toHaveText('Verify permissions and migrate public traffic.');
+    await expect(page.locator('[data-task-end]')).toHaveAttribute('datetime', shift(end));
+    await expect(page.getByRole('region', { name: 'Task overview' })).not.toContainText('Sam Patel');
+    await page.reload();
+    await expect(page.locator('#task-detail-page h1')).toHaveText('Migrate users from the detail page');
+    await page.goto(`/tasks/${successorId}/`);
+    await expect(page.locator('[data-task-start]')).toHaveAttribute('datetime', shift(end));
+    await expect(page.locator('[data-task-end]')).toHaveAttribute('datetime', shift(successorEnd));
+    await expect(page.locator('[data-milestone-id] time')).toHaveAttribute('datetime', shift(successorEnd));
+    await page.goto('/');
+    await expect(page.locator(`#bar-${id}`)).toHaveAttribute('data-end', shift(end));
+    await expect(page.locator(`#bar-${id}`)).toContainText('Migrate users from the detail page');
+  });
+
+  test('task detail can move projects and connect and disconnect milestones', async ({ appPage: page }) => {
+    const id = await page.locator('.bar', { hasText: 'Audit IAM policies' }).getAttribute('data-task-id');
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'Onboarding revamp' }).getAttribute('data-project-id');
+    const date = await page.locator('.bar', { hasText: 'Audit IAM policies' }).getAttribute('data-end');
+    expect(await postForm(page, `/projects/${projectId}/milestones/`, { date })).toBe(200);
+    await page.goto(`/tasks/${id}/`);
+    await page.getByText('Edit task', { exact: true }).click();
+    const editor = page.locator('#task-detail-editor');
+    await editor.getByLabel('Project', { exact: true }).selectOption(projectId);
+    const milestone = await editor.getByLabel('Milestone', { exact: true }).locator('option', { hasText: 'New milestone' }).getAttribute('value');
+    await editor.getByLabel('Milestone', { exact: true }).selectOption(milestone);
+    await editor.getByRole('button', { name: 'Save task', exact: true }).click();
+    await expect(page.locator('#task-detail-page > header')).toContainText('Onboarding revamp');
+    await expect(page.locator('[data-milestone-id]')).toHaveAttribute('data-milestone-id', milestone);
+    await expect(page.locator('[data-milestone-id] time')).toHaveAttribute('datetime', date);
+    await page.getByText('Edit task', { exact: true }).click();
+    await editor.getByLabel('Milestone', { exact: true }).selectOption('');
+    await editor.getByRole('button', { name: 'Save task', exact: true }).click();
+    await expect(page.locator('#task-detail-page')).toContainText('No milestone');
+    await page.goto(`/projects/${projectId}/?tab=plan`);
+    await expect(page.locator('[data-milestone-id]')).toHaveCount(2);
+    await expect(page.getByRole('link', { name: 'Audit IAM policies', exact: true })).toBeVisible();
+  });
+
+  test('task detail validates milestone connections and preserves linked milestones when moving projects', async ({ appPage: page }) => {
+    const id = await page.locator('.bar', { hasText: 'Audit IAM policies' }).getAttribute('data-task-id');
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const infraId = await page.locator('.left-cell.proj', { hasText: 'Infra hardening' }).getAttribute('data-project-id');
+    const start = await page.locator(`#bar-${id}`).getAttribute('data-start');
+    const end = await page.locator(`#bar-${id}`).getAttribute('data-end');
+    const linkedTask = await page.locator('.bar', { hasText: 'Cutover and deprecation' }).getAttribute('data-task-id');
+    const linkedMilestone = await page.locator('.milestone[data-title="v2 API beta"]').getAttribute('data-milestone-id');
+    expect(await postForm(page, `/projects/${projectId}/milestones/`, { date: end })).toBe(200);
+    await page.goto(`/tasks/${id}/`);
+    await page.getByText('Edit task', { exact: true }).click();
+    const editor = page.locator('#task-detail-editor');
+    await editor.getByLabel('Milestone', { exact: true }).selectOption({ label: 'API Migration — New milestone' });
+    await editor.getByRole('button', { name: 'Save task', exact: true }).click();
+    await expect(editor.getByRole('alert')).toContainText('Choose a milestone from the selected project.');
+    await expect(page.locator('#task-detail-page [data-milestone-id]')).toHaveCount(0);
+    expect(await postForm(page, `/tasks/${id}/`, { title: 'Steal linked milestone', description: '', start, end, project_id: infraId, milestone_id: linkedMilestone })).toBe(400);
+    await page.goto(`/tasks/${linkedTask}/`);
+    await page.getByText('Edit task', { exact: true }).click();
+    await editor.getByLabel('Project', { exact: true }).selectOption(infraId);
+    await editor.getByRole('button', { name: 'Save task', exact: true }).click();
+    await expect(page.locator('#task-detail-page > header')).toContainText('Infra hardening');
+    await expect(page.locator('#task-detail-page [data-milestone-id]')).toHaveAttribute('data-milestone-id', linkedMilestone);
+    await page.goto(`/projects/${infraId}/?tab=plan`);
+    await expect(page.locator(`[data-milestone-id="${linkedMilestone}"]`)).toContainText('v2 API beta');
+  });
+
+  test('task detail invalid edits retain input and leave committed state unchanged', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const id = await bar.getAttribute('data-task-id');
+    const start = await bar.getAttribute('data-start');
+    const end = await bar.getAttribute('data-end');
+    await page.goto(`/tasks/${id}/`);
+    await page.getByText('Edit task', { exact: true }).click();
+    const editor = page.locator('#task-detail-editor');
+    await editor.getByLabel('Title', { exact: true }).fill('Unsaved invalid edit');
+    await editor.getByLabel('End (exclusive)', { exact: true }).fill(start);
+    await editor.getByRole('button', { name: 'Save task', exact: true }).click();
+    await expect(editor).toHaveAttribute('open', '');
+    await expect(editor.getByRole('alert')).toContainText('End must be after start.');
+    await expect(editor.getByLabel('Title', { exact: true })).toHaveValue('Unsaved invalid edit');
+    await expect(page.locator('#task-detail-page h1')).toHaveText('Migrate /users endpoints');
+    await expect(page.locator('[data-task-end]')).toHaveAttribute('datetime', end);
+    await page.goto(`/tasks/${id}/`);
+    await expect(page.locator('#task-detail-page h1')).toHaveText('Migrate /users endpoints');
+  });
+
+  test('task detail cancel discards edits without changing the task', async ({ appPage: page }) => {
+    const id = await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).getAttribute('data-task-id');
+    await page.goto(`/tasks/${id}/`);
+    await page.getByText('Edit task', { exact: true }).click();
+    const editor = page.locator('#task-detail-editor');
+    await editor.getByLabel('Title', { exact: true }).fill('Discard me');
+    await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(editor).not.toHaveAttribute('open', '');
+    await page.getByText('Edit task', { exact: true }).click();
+    await expect(editor.getByLabel('Title', { exact: true })).toHaveValue('Migrate /users endpoints');
+    await page.reload();
+    await expect(page.locator('#task-detail-page h1')).toHaveText('Migrate /users endpoints');
+  });
+
+  test('detail editing enforces member permissions on the server', async ({ appPage: page }) => {
+    const assignedId = await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).getAttribute('data-task-id');
+    const otherId = await page.locator('.bar', { hasText: 'User research interviews' }).getAttribute('data-task-id');
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.fill('input[name=username]', 'member1');
+    await page.fill('input[name=password]', 'member1');
+    await page.click('button[type=submit]');
+    await page.waitForURL('/');
+    await page.goto(`/tasks/${assignedId}/`);
+    await page.getByText('Edit task', { exact: true }).click();
+    const editor = page.locator('#task-detail-editor');
+    await editor.getByLabel('Title', { exact: true }).fill('Updated by assigned member');
+    await editor.getByRole('button', { name: 'Save task', exact: true }).click();
+    await expect(page.locator('#task-detail-page h1')).toHaveText('Updated by assigned member');
+    await page.goto(`/tasks/${otherId}/`);
+    await expect(page.locator('#task-detail-editor')).toHaveCount(0);
+    expect(await postForm(page, `/tasks/${otherId}/`, { title: 'Forbidden task edit' })).toBe(403);
+    await page.reload();
+    await expect(page.locator('#task-detail-page h1')).toHaveText('User research interviews');
+    await page.goto(`/projects/${projectId}/`);
+    await expect(page.locator('#project-detail-editor')).toHaveCount(0);
+    expect(await postForm(page, `/projects/${projectId}/`, { name: 'Forbidden project edit' })).toBe(403);
+    await page.reload();
+    await expect(page.locator('#project-detail-page h1')).toHaveText('API Migration');
+  });
+
+  test('detail editing rejects cross-workspace relations and stale workspace submissions', async ({ appPage: page }) => {
+    const id = await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).getAttribute('data-task-id');
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const start = await page.locator(`#bar-${id}`).getAttribute('data-start');
+    const end = await page.locator(`#bar-${id}`).getAttribute('data-end');
+    const sourceWorkspace = await page.locator('#workspace-menu form[action$="/switch/"]').first().getAttribute('action');
+    await postForm(page, '/workspaces/', { name: 'Foreign edit workspace' });
+    await page.goto('/');
+    await page.locator('.left-cell.add-project-row').first().click();
+    await expect(page.locator('.left-cell.proj')).toHaveCount(1);
+    const foreignId = await page.locator('.left-cell.proj').getAttribute('data-project-id');
+    expect(await postForm(page, `/tasks/${id}/`, { title: 'Wrong workspace' })).toBe(404);
+    expect(await postForm(page, `/projects/${projectId}/`, { name: 'Wrong workspace' })).toBe(404);
+    await postForm(page, sourceWorkspace, {});
+    await page.goto(`/tasks/${id}/`);
+    expect(await postForm(page, `/tasks/${id}/`, { title: 'Foreign project edit', description: '', start, end, project_id: foreignId })).toBe(400);
+    expect(await postForm(page, `/tasks/${id}/`, { title: 'Foreign person edit', description: '', start, end, project_id: projectId, assignee_ids: '999999' })).toBe(400);
+    await page.reload();
+    await expect(page.locator('#task-detail-page h1')).toHaveText('Migrate /users endpoints');
+    await expect(page.locator('#task-detail-page')).toContainText('Sam Patel');
+    await page.goto(`/projects/${projectId}/`);
+    expect(await postForm(page, `/projects/${projectId}/`, { name: 'Invalid project edit', description: '', color: '#3b82f6', responsible_person_ids: '999999' })).toBe(400);
+    expect(await postForm(page, `/projects/${projectId}/`, { name: 'Invalid color', description: '', color: 'red; background:url(evil)' })).toBe(400);
+    await page.reload();
+    await expect(page.locator('#project-detail-page h1')).toHaveText('API Migration');
+  });
+});
+
+
+test.describe('project detail tabs', () => {
+  test('Project is first while existing projects default to Workspace and edits stay on their own tab', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    const tabs = page.getByRole('navigation', { name: 'Project views', exact: true });
+    await expect(tabs.getByRole('link').first()).toHaveText('Project');
+    await expect(tabs.getByRole('link', { name: 'Project', exact: true }).locator('svg')).toBeVisible();
+    await expect(tabs.getByRole('link', { name: 'Workspace', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('#project-detail-editor')).toHaveCount(0);
+    await tabs.getByRole('link', { name: 'Project', exact: true }).click();
+    await expect(page).toHaveURL(`/projects/${id}/?tab=project`);
+    const editor = page.locator('#project-detail-editor');
+    await expect(editor.getByLabel('Name', { exact: true })).toBeVisible();
+    await expect(page.locator('.project-journal, .project-plan, #gitlab-project')).toHaveCount(0);
+    await editor.getByLabel('Name', { exact: true }).fill('API project tab');
+    await editor.getByLabel('Description', { exact: true }).fill('Editable project properties.');
+    await editor.getByLabel('Description', { exact: true }).press('Control+Enter');
+    await expect(page).toHaveURL(`/projects/${id}/?tab=project`);
+    await expect(editor.getByLabel('Name', { exact: true })).toHaveValue('API project tab');
+    await page.reload();
+    await expect(tabs.getByRole('link', { name: 'Project', exact: true })).toHaveAttribute('aria-current', 'page');
+    await editor.getByLabel('Name', { exact: true }).fill('Do not save this');
+    await editor.getByRole('link', { name: 'Cancel', exact: true }).click();
+    await expect(tabs.getByRole('link', { name: 'Workspace', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('h1')).toHaveText('API project tab');
+    await tabs.getByRole('link', { name: 'Plan', exact: true }).click();
+    await expect(page.locator('.project-plan')).toBeVisible();
+    await expect(page.locator('#project-detail-editor, .project-journal, #gitlab-project')).toHaveCount(0);
+    await page.goto(`/projects/${id}/?tab=unknown`);
+    await expect(tabs.getByRole('link', { name: 'Workspace', exact: true })).toHaveAttribute('aria-current', 'page');
+  });
+
+  test('GitLab is a separate tab only for the current workspace configuration, including cached disconnected issues', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const api = await fakeGitLab();
+    try {
+      await page.goto(`/projects/${id}/?tab=gitlab`);
+      const tabs = page.getByRole('navigation', { name: 'Project views', exact: true });
+      await expect(tabs.getByRole('link', { name: 'GitLab', exact: true })).toHaveCount(0);
+      await expect(page.locator('#gitlab-project')).toHaveCount(0);
+      await expect(tabs.getByRole('link', { name: 'Workspace', exact: true })).toHaveAttribute('aria-current', 'page');
+      api.issues = [api.issue(1, 'Portal: A separate execution view')];
+      await connectGitLab(page, api);
+      await bindGitLab(page, id, 'Portal');
+      await syncGitLab();
+      await page.goto(`/projects/${id}/?tab=plan`);
+      await expect(page.locator('#gitlab-project')).toHaveCount(0);
+      await expect(tabs.getByRole('link')).toHaveText(['Project', 'Workspace', 'Plan 3', 'GitLab']);
+      await tabs.getByRole('link', { name: 'GitLab', exact: true }).click();
+      await expect(page).toHaveURL(`/projects/${id}/?tab=gitlab`);
+      await expect(tabs.getByRole('link', { name: 'GitLab', exact: true }).locator('svg.gitlab-icon')).toBeVisible();
+      await expect(gitlabRows(page)).toHaveCount(1);
+      await expect(page.locator('.project-plan, .project-journal, #project-detail-editor')).toHaveCount(0);
+      await postForm(page, '/workspaces/gitlab/', { action: 'disconnect' });
+      await page.reload();
+      await expect(tabs.getByRole('link', { name: 'GitLab', exact: true })).toBeVisible();
+      await expect(page.locator('#gitlab-project')).toContainText('GitLab is disconnected. Cached issues are retained.');
+      await expect(gitlabRows(page)).toHaveCount(1);
+      await postForm(page, '/workspaces/', { name: 'No integration here' });
+      await page.goto('/projects/');
+      await page.getByRole('button', { name: 'Add Project', exact: true }).click();
+      await page.getByLabel('Project name', { exact: true }).fill('Independent project');
+      await page.getByRole('button', { name: 'Create project', exact: true }).click();
+      await expect(tabs.getByRole('link', { name: 'GitLab', exact: true })).toHaveCount(0);
+    } finally { await api.close(); }
+  });
+
+  test('Project tab is read-only for members without project management permission', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await signInAs(page, 'member1');
+    await page.goto(`/projects/${id}/?tab=project`);
+    await expect(page.getByRole('navigation', { name: 'Project views' }).getByRole('link').first()).toHaveText('Project');
+    await expect(page.getByRole('region', { name: 'Project overview' })).toContainText('Move public API traffic');
+    await expect(page.locator('#project-detail-editor')).toHaveCount(0);
+    expect(await postForm(page, `/projects/${id}/?tab=project`, { name: 'Forbidden' })).toBe(403);
+  });
+
+  test('translated project tabs match the approved Plan layout and wrap on mobile', async ({ appPage: page }, testInfo) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await mcp.db(`
+p = Project.objects.get(pk=${id})
+GitLabConnection.objects.create(workspace=p.workspace, instance_url='https://gitlab.example.test')
+print(json.dumps(True))
+`);
+    await page.setViewportSize({ width: 2493, height: 1287 });
+    await page.goto(`/projects/${id}/?tab=plan`);
+    await page.locator('.lang-btn', { hasText: 'DE' }).click();
+    const tabs = page.getByRole('navigation', { name: 'Projektansichten', exact: true });
+    await expect(tabs.getByRole('link')).toHaveText(['Projekt', 'Arbeitsbereich', 'Plan 3', 'GitLab']);
+    await expect(tabs.getByRole('link', { name: 'Plan', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('#gitlab-project, #project-detail-editor')).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath('approved-project-tabs-2493.png'), animations: 'disabled' });
+    await page.setViewportSize({ width: 390, height: 1000 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await tabs.getByRole('link', { name: 'Projekt', exact: true }).click();
+    await expect(page.getByLabel('Name', { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+});
+
+test.describe('project library actions', () => {
+  test('project library has a clean heading and opens project creation from its top-right button', async ({ appPage: page }) => {
+    await page.setViewportSize({ width: 2493, height: 1287 });
+    await page.goto('/projects/');
+    await expect(page.locator('.project-library-heading p, .project-capture')).toHaveCount(0);
+    const header = page.locator('.project-library-heading');
+    const add = header.getByRole('button', { name: 'Add Project', exact: true });
+    await expect(add).toBeVisible();
+    const headerBox = await header.boundingBox();
+    const buttonBox = await add.boundingBox();
+    expect(buttonBox.x + buttonBox.width).toBeCloseTo(headerBox.x + headerBox.width, 0);
+    expect(buttonBox.y).toBeCloseTo(headerBox.y, 0);
+    const dialog = page.getByRole('dialog', { name: 'Add Project', exact: true });
+    const name = page.locator('#project-create-dialog input[name="name"]');
+    await expect(dialog).toBeHidden();
+    await add.click();
+    await expect(dialog).toBeVisible();
+    await expect(name).toBeFocused();
+    await name.fill('A cancelled draft');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(add).toBeFocused();
+    await page.getByRole('button', { name: 'DE', exact: true }).click();
+    const germanAdd = header.getByRole('button', { name: 'Projekt hinzufügen', exact: true });
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await germanAdd.click();
+      await expect(name).toBeFocused();
+      await expect(name).toHaveValue('');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await name.press('Escape');
+      await expect(name).toBeHidden();
+      await expect(germanAdd).toBeFocused();
+    }
+    await germanAdd.click();
+    await name.fill('Ein neues Projekt');
+    await name.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Ein neues Projekt', exact: true })).toBeVisible();
+  });
+
+  test('project creation dialog reopens with the submitted draft after server validation', async ({ appPage: page }) => {
+    await page.goto('/projects/');
+    await page.getByRole('button', { name: 'Add Project', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add Project', exact: true });
+    await dialog.getByLabel('Project name', { exact: true }).fill('   ');
+    await dialog.getByRole('button', { name: 'Create project', exact: true }).click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    await expect(dialog.getByLabel('Project name', { exact: true })).toHaveValue('   ');
+    await expect(page.locator('.project-library-heading p, .project-capture')).toHaveCount(0);
+    await dialog.getByLabel('Project name', { exact: true }).fill('A valid project');
+    await dialog.getByRole('button', { name: 'Create project', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'A valid project', exact: true })).toBeVisible();
+  });
+
+  test('project library add button respects project creation permissions', async ({ appPage: page }) => {
+    await signInAs(page, 'member1');
+    await page.goto('/projects/');
+    await expect(page.locator('.project-library-heading').getByRole('button', { name: 'Add Project', exact: true })).toHaveCount(0);
+    await expect(page.locator('#project-create-dialog')).toHaveCount(0);
+    expect(await postForm(page, '/projects/new/', { name: 'Not allowed' })).toBe(403);
+  });
+});
+
+test.describe('journal answer actions', () => {
+  test('journal edit pencils sit beside timestamps and reveal on hover or keyboard focus while Reply stays visible', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const ids = await mcp.db(`
+p = Project.objects.get(pk=${projectId})
+u = get_user_model().objects.get(username='demo')
+ids = []
+for i in range(2):
+    e = ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', phase=p.phase, body=f'Discussion {i}')
+    ProjectJournalEntry.objects.create(project=p, parent=e, author=u, author_label='demo', phase=p.phase, body=f'Answer {i}')
+    ids.append(e.pk)
+print(json.dumps(ids))
+`);
+    await page.goto(`/projects/${projectId}/`);
+    const first = page.locator(`#entry-${ids[0]}`);
+    const second = page.locator(`#entry-${ids[1]}`);
+    const edit = first.locator('> .journal-entry-meta').getByRole('button', { name: 'Edit entry', exact: true });
+    const answer = first.locator('.journal-reply');
+    const editReply = answer.locator('> .journal-reply-meta').getByRole('button', { name: 'Edit reply', exact: true });
+    await expect(edit).toHaveText('');
+    await expect(edit).toHaveAttribute('title', 'Edit entry');
+    await expect(edit.locator('svg')).toHaveCount(1);
+    await expect(editReply).toHaveText('');
+    await expect(editReply).toHaveAttribute('title', 'Edit reply');
+    await first.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await expect(edit).toHaveCSS('opacity', '0');
+    await expect(editReply).toHaveCSS('opacity', '0');
+    await expect(first.getByRole('button', { name: 'Reply', exact: true })).toHaveCSS('opacity', '1');
+    const timestamp = first.locator('> .journal-entry-meta .journal-time');
+    const beforeHover = await timestamp.boundingBox();
+    for (const [meta, pencil] of [[first.locator('> .journal-entry-meta'), edit], [answer.locator('> .journal-reply-meta'), editReply]]) {
+      const pencilBox = await pencil.boundingBox();
+      const timeBox = await meta.locator('.journal-time').boundingBox();
+      const metaBox = await meta.boundingBox();
+      expect(pencilBox.x + pencilBox.width).toBeLessThanOrEqual(timeBox.x);
+      expect(timeBox.x + timeBox.width).toBeCloseTo(metaBox.x + metaBox.width, 0);
+    }
+    const height = await first.evaluate(el => el.getBoundingClientRect().height);
+    await first.locator('> .journal-body').hover();
+    await expect(edit).toHaveCSS('opacity', '1');
+    await expect(editReply).toHaveCSS('opacity', '0');
+    await expect(second.getByRole('button', { name: 'Edit entry', exact: true })).toHaveCSS('opacity', '0');
+    await answer.hover();
+    await expect(editReply).toHaveCSS('opacity', '1');
+    expect(await first.evaluate(el => el.getBoundingClientRect().height)).toBe(height);
+    expect(await timestamp.boundingBox()).toEqual(beforeHover);
+    await page.mouse.move(0, 0);
+    await expect(edit).toHaveCSS('opacity', '0');
+    await first.locator('> .journal-entry-meta .journal-time').focus();
+    await page.keyboard.press('Shift+Tab');
+    await expect(edit).toBeFocused();
+    await expect(edit).toHaveCSS('opacity', '1');
+    await page.keyboard.press('Enter');
+    await expect(first.getByRole('textbox', { name: 'Edit entry', exact: true })).toBeFocused();
+    await first.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(edit).toBeFocused();
+    await page.mouse.move(0, 0);
+    await page.keyboard.press('Tab');
+    await expect(first.locator('> .journal-entry-meta .journal-time')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(editReply).toBeFocused();
+    await expect(editReply).toHaveCSS('opacity', '1');
+    await page.keyboard.press('Enter');
+    await expect(answer.getByRole('textbox', { name: 'Edit reply', exact: true })).toBeFocused();
+    await answer.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByLabel('Journal entry', { exact: true }).focus();
+    await page.mouse.move(0, 0);
+    await expect(edit).toHaveCSS('opacity', '0');
+    await expect(editReply).toHaveCSS('opacity', '0');
+    await expect(first.getByRole('button', { name: 'Reply', exact: true })).toHaveCSS('opacity', '1');
+    await expect(answer).toBeVisible();
+  });
+
+  test('journal edit pencils and Reply remain visible and usable on touch devices', async ({ appPage: page, browser }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${projectId}/`);
+    await page.getByLabel('Journal entry', { exact: true }).fill('A touch-friendly discussion.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const context = await browser.newContext({ baseURL: new URL(page.url()).origin, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    try {
+      await context.addCookies(await page.context().cookies());
+      const touchPage = await context.newPage();
+      await touchPage.goto(`/projects/${projectId}/`);
+      expect(await touchPage.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
+      const entry = touchPage.locator('[data-journal-entry]');
+      const edit = entry.locator('> .journal-entry-meta').getByRole('button', { name: 'Edit entry', exact: true });
+      await expect(edit).toHaveCSS('opacity', '1');
+      await edit.tap();
+      await entry.getByRole('textbox', { name: 'Edit entry', exact: true }).fill('An entry edited with touch.');
+      await entry.getByRole('button', { name: 'Save changes', exact: true }).tap();
+      await expect(entry.locator('> .journal-body')).toHaveText('An entry edited with touch.');
+      const reply = entry.getByRole('button', { name: 'Reply', exact: true });
+      await expect(reply).toHaveCSS('opacity', '1');
+      await reply.tap();
+      await entry.getByLabel('Reply', { exact: true }).fill('Posted with touch.');
+      await entry.getByRole('button', { name: 'Post reply', exact: true }).tap();
+      const answer = entry.locator('.journal-reply');
+      await expect(answer).toContainText('Posted with touch.');
+      const editReply = answer.locator('> .journal-reply-meta').getByRole('button', { name: 'Edit reply', exact: true });
+      await expect(editReply).toHaveCSS('opacity', '1');
+      await editReply.tap();
+      await answer.getByRole('textbox', { name: 'Edit reply', exact: true }).fill('An answer edited with touch.');
+      await answer.getByRole('button', { name: 'Save changes', exact: true }).tap();
+      await expect(answer.locator('> .journal-body')).toHaveText('An answer edited with touch.');
+      expect(await touchPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await expect(reply).toHaveCSS('opacity', '1');
+    } finally { await context.close(); }
+  });
+
+  test('reply button is replaced in place by the reply input below the existing answers', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const entryId = await mcp.db(`
+p = Project.objects.get(pk=${projectId})
+u = get_user_model().objects.get(username='demo')
+e = ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', phase=p.phase, body='A discussion')
+ProjectJournalEntry.objects.create(project=p, parent=e, author=u, author_label='demo', phase=p.phase, body='An existing answer')
+print(json.dumps(e.pk))
+`);
+    await page.goto(`/projects/${projectId}/`);
+    const entry = page.locator(`#entry-${entryId}`);
+    const slot = entry.locator(`#journal-reply-composer-${entryId}`);
+    const trigger = slot.getByRole('button', { name: 'Reply', exact: true });
+    await expect(trigger).toBeVisible();
+    await expect(entry.locator('.journal-entry-footer').getByRole('button', { name: 'Reply', exact: true })).toHaveCount(0);
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await trigger.scrollIntoViewIfNeeded();
+      const buttonBox = await trigger.boundingBox();
+      const answerBox = await entry.locator('.journal-reply').boundingBox();
+      expect(buttonBox.y).toBeGreaterThanOrEqual(answerBox.y + answerBox.height);
+      await openJournalReply(entry);
+      const input = slot.getByLabel('Reply', { exact: true });
+      await expect(input).toBeVisible();
+      await expect(trigger).toHaveCount(0);
+      const inputBox = await input.boundingBox();
+      expect(inputBox.x).toBeCloseTo(buttonBox.x, 0);
+      expect(Math.abs(inputBox.y - buttonBox.y)).toBeLessThan(2);
+      await slot.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(trigger).toBeFocused();
+      await expect(slot.locator('textarea')).toHaveCount(0);
+      await expect(entry.locator('.journal-reply')).toBeVisible();
+    }
+  });
+
+  test('existing answers stay visible while reply forms load, save and cancel independently via Datastar', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const ids = await mcp.db(`
+p = Project.objects.get(pk=${projectId})
+u = get_user_model().objects.get(username='demo')
+ids = []
+for i in range(2):
+    e = ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', kind='question', phase=p.phase, body=f'Question {i}')
+    ProjectJournalEntry.objects.create(project=p, parent=e, author=u, author_label='demo', phase=p.phase, body=f'Existing answer {i}')
+    ids.append(e.pk)
+print(json.dumps(ids))
+`);
+    await page.goto(`/projects/${projectId}/?thread=${ids[0]}#entry-${ids[0]}`);
+    const first = page.locator(`#entry-${ids[0]}`);
+    const second = page.locator(`#entry-${ids[1]}`);
+    await expect(page.locator('.journal-discussion, .journal-reply-form, .journal-reply-count')).toHaveCount(0);
+    for (const entry of [first, second]) await expect(entry.locator('.journal-reply')).toBeVisible();
+    const url = page.url();
+    await page.getByLabel('Journal entry', { exact: true }).fill('Keep my new-entry draft.');
+    const loaded = page.waitForResponse(response => response.url().includes(`/journal/${ids[0]}/reply/`) && response.request().method() === 'GET');
+    await openJournalReply(first);
+    expect((await loaded).headers()['content-type']).toContain('text/event-stream');
+    await expect(first.getByLabel('Reply', { exact: true })).toBeFocused();
+    await expect(first.getByRole('button', { name: 'Reply', exact: true })).toHaveCount(0);
+    await first.getByLabel('Reply', { exact: true }).fill('Discard only this draft.');
+    await openJournalReply(second);
+    await second.getByLabel('Reply', { exact: true }).fill('Keep the other reply draft.');
+    await first.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(first.locator('.journal-reply-form')).toHaveCount(0);
+    await expect(first.getByRole('button', { name: 'Reply', exact: true })).toBeFocused();
+    await expect(first.locator('.journal-reply')).toBeVisible();
+    await expect(second.getByLabel('Reply', { exact: true })).toHaveValue('Keep the other reply draft.');
+    await openJournalReply(first);
+    await expect(first.getByLabel('Reply', { exact: true })).toHaveValue('');
+    await first.getByLabel('Reply', { exact: true }).fill('A **new answer**.');
+    await first.getByRole('button', { name: 'Post reply', exact: true }).click();
+    await expect(first.locator('.journal-reply')).toHaveCount(2);
+    await expect(first.locator('.journal-reply .journal-body strong')).toHaveText('new answer');
+    await expect(first.locator('.journal-reply-form')).toHaveCount(0);
+    await expect(first.locator('.journal-reply-count')).toHaveCount(0);
+    await expect(second.getByLabel('Reply', { exact: true })).toHaveValue('Keep the other reply draft.');
+    await expect(page.getByLabel('Journal entry', { exact: true })).toHaveValue('Keep my new-entry draft.');
+    await expect(page).toHaveURL(url);
+    await page.goto(`/projects/${projectId}/`);
+    await expect(first.locator('.journal-reply')).toHaveCount(2);
+    await expect(first.locator('.journal-reply').last()).toBeVisible();
+    await expect(second.locator('.journal-reply')).toBeVisible();
+    await expect(page.locator('.journal-reply-form')).toHaveCount(0);
+    await page.getByRole('button', { name: 'DE', exact: true }).click();
+    await expect(first.getByRole('button', { name: 'Antworten', exact: true })).toBeVisible();
+    await expect(first.locator('.journal-reply-count')).toHaveCount(0);
+  });
+
+  test('server-loaded reply forms allow members but enforce project and workspace boundaries', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const ids = await mcp.db(`
+p = Project.objects.get(pk=${projectId})
+u = get_user_model().objects.get(username='demo')
+e = ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', phase=p.phase, body='A shared discussion')
+r = ProjectJournalEntry.objects.create(project=p, parent=e, author=u, author_label='demo', phase=p.phase, body='An existing answer')
+print(json.dumps({'entry': e.pk, 'reply': r.pk, 'other': Project.objects.filter(workspace=p.workspace).exclude(pk=p.pk).first().pk}))
+`);
+    await signInAs(page, 'member1');
+    await page.goto(`/projects/${projectId}/`);
+    const entry = page.locator(`#entry-${ids.entry}`);
+    await expect(entry.locator('.journal-reply')).toBeVisible();
+    const url = `/projects/${projectId}/journal/${ids.entry}/reply/`;
+    expect((await page.request.get(`/projects/${ids.other}/journal/${ids.entry}/reply/`)).status()).toBe(404);
+    expect((await page.request.get(`/projects/${projectId}/journal/${ids.reply}/reply/`)).status()).toBe(404);
+    expect((await page.request.get(`/projects/${projectId}/journal/999999/reply/`)).status()).toBe(404);
+    expect(await postForm(page, `/projects/${projectId}/journal/${ids.reply}/reply/`, { body: 'A nested answer' })).toBe(404);
+    expect(await postForm(page, url, { body: 'x'.repeat(20001) })).toBe(400);
+    await openJournalReply(entry);
+    await expect(entry.getByLabel('Reply', { exact: true })).toHaveValue('');
+    await entry.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(entry.locator('.journal-reply-form')).toHaveCount(0);
+    await expect(entry.locator('.journal-reply')).toHaveCount(1);
+    await openJournalReply(entry);
+    await entry.getByLabel('Reply', { exact: true }).fill('A member **answer**. <script>window.replyXss = true</script>');
+    await entry.getByRole('button', { name: 'Post reply', exact: true }).click();
+    const reply = entry.locator('.journal-reply').last();
+    await expect(entry.locator('.journal-reply')).toHaveCount(2);
+    await expect(reply.locator('.journal-reply-meta strong')).toHaveText('member1');
+    await expect(reply.locator('.journal-body strong')).toHaveText('answer');
+    await expect(reply.locator('script')).toHaveCount(0);
+    expect(await page.evaluate(() => window.replyXss)).toBeUndefined();
+    await expect(reply.getByRole('button', { name: 'Edit reply', exact: true })).toBeVisible();
+    await signInAs(page, 'pm2');
+    await page.goto('/');
+    expect((await page.request.get(url)).status()).toBe(404);
+    expect(await postForm(page, url, { body: 'A foreign answer' })).toBe(404);
+  });
+});
+
+test.describe('project journal deletion', () => {
+  test('delete is available only while editing and confirms before removing replies or entire threads', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const ids = await mcp.db(`
+p = Project.objects.get(pk=${projectId})
+u = get_user_model().objects.get(username='demo')
+e = ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', kind='question', phase=p.phase, body='A removable question')
+r = [ProjectJournalEntry.objects.create(project=p, parent=e, author=u, author_label='demo', phase=p.phase, body=f'Answer {i}') for i in range(2)]
+other = ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', phase=p.phase, body='Another discussion')
+print(json.dumps({'entry': e.pk, 'replies': [v.pk for v in r], 'other': other.pk}))
+`);
+    await page.goto(`/projects/${projectId}/`);
+    const entry = page.locator(`#entry-${ids.entry}`);
+    const other = page.locator(`#entry-${ids.other}`);
+    await expect(page.getByRole('button', { name: /^Delete (entry|reply)$/ })).toHaveCount(0);
+    await page.getByLabel('Journal entry', { exact: true }).fill('Keep the new-entry draft.');
+    await openJournalReply(other);
+    await other.getByLabel('Reply', { exact: true }).fill('Keep the other reply draft.');
+    const reply = entry.locator('.journal-reply').first();
+    await openJournalEdit(reply, 'Edit reply');
+    await expect(reply.getByRole('button', { name: 'Delete reply', exact: true })).toBeVisible();
+    await reply.getByRole('textbox', { name: 'Edit reply', exact: true }).fill('An unsaved edit.');
+    let confirmation;
+    const deletions = [];
+    page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/delete/')) deletions.push(request.url()); });
+    page.once('dialog', dialog => { confirmation = dialog.message(); return dialog.dismiss(); });
+    await reply.getByRole('button', { name: 'Delete reply', exact: true }).click();
+    expect(confirmation).toBe('Delete this reply?');
+    expect(deletions).toHaveLength(0);
+    await expect(reply.getByRole('textbox', { name: 'Edit reply', exact: true })).toHaveValue('An unsaved edit.');
+    page.once('dialog', dialog => dialog.accept());
+    await reply.getByRole('button', { name: 'Delete reply', exact: true }).click();
+    await expect(entry.locator('.journal-reply')).toHaveCount(1);
+    await expect(entry.locator('.journal-reply-count')).toHaveCount(0);
+    await expect(other.getByLabel('Reply', { exact: true })).toHaveValue('Keep the other reply draft.');
+    await openJournalEdit(entry, 'Edit entry');
+    page.once('dialog', dialog => { confirmation = dialog.message(); return dialog.accept(); });
+    await entry.getByRole('button', { name: 'Delete entry', exact: true }).click();
+    expect(confirmation).toBe('Delete this entry and all its replies?');
+    await expect(entry).toHaveCount(0);
+    await expect(page.locator('#project-open-questions')).toHaveText('0 open questions');
+    await expect(other.getByLabel('Reply', { exact: true })).toHaveValue('Keep the other reply draft.');
+    await expect(page.getByLabel('Journal entry', { exact: true })).toHaveValue('Keep the new-entry draft.');
+    expect(await mcp.db(`print(json.dumps(ProjectJournalEntry.objects.filter(pk__in=[${ids.entry}, ${ids.replies.join(', ')}]).count()))`)).toBe(0);
+    await openJournalEdit(other, 'Edit entry');
+    page.once('dialog', dialog => dialog.accept());
+    await other.getByRole('button', { name: 'Delete entry', exact: true }).click();
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(0);
+    await expect(page.locator('.project-journal-empty')).toBeVisible();
+    await expect(page.getByLabel('Journal entry', { exact: true })).toHaveValue('Keep the new-entry draft.');
+    await page.reload();
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(0);
+  });
+
+  test('German journal delete controls fit a narrow editor and use an informal confirmation', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${projectId}/`);
+    await page.getByLabel('Journal entry', { exact: true }).fill('A small-screen discussion.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    await page.getByRole('button', { name: 'DE', exact: true }).click();
+    await page.setViewportSize({ width: 320, height: 844 });
+    const entry = page.locator('[data-journal-entry]');
+    await openJournalEdit(entry, 'Eintrag bearbeiten');
+    const remove = entry.getByRole('button', { name: 'Eintrag löschen', exact: true });
+    await expect(remove).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    let confirmation;
+    page.once('dialog', dialog => { confirmation = dialog.message(); return dialog.dismiss(); });
+    await remove.click();
+    expect(confirmation).toBe('Möchtest du diesen Eintrag und alle Antworten löschen?');
+    await expect(entry.getByRole('textbox', { name: 'Eintrag bearbeiten', exact: true })).toHaveValue('A small-screen discussion.');
+  });
+
+  test('journal deletion checks authorship, project management, CSRF and workspace boundaries', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const ids = await mcp.db(`
+p = Project.objects.get(pk=${projectId})
+u = get_user_model().objects.get(username='demo')
+m = get_user_model().objects.get(username='member1')
+e = ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', phase=p.phase, body='Manager-owned entry')
+a = [ProjectJournalEntry.objects.create(project=p, author=m, author_label='member1', phase=p.phase, body=f'Member entry {i}') for i in range(2)]
+s = ProjectJournalEntry.objects.create(project=p, kind='phase', phase='delivery', previous_phase='planned')
+print(json.dumps({'manager': e.pk, 'member': [v.pk for v in a], 'phase': s.pk, 'other': Project.objects.filter(workspace=p.workspace).exclude(pk=p.pk).first().pk}))
+`);
+    const url = id => `/projects/${projectId}/journal/${id}/delete/`;
+    await signInAs(page, 'member1');
+    await page.goto(`/projects/${projectId}/`);
+    expect(await postForm(page, url(ids.manager), {})).toBe(403);
+    expect((await page.request.get(url(ids.member[0]))).status()).toBe(405);
+    expect((await page.request.post(url(ids.member[0]), { data: {} })).status()).toBe(403);
+    expect(await postForm(page, `/projects/${ids.other}/journal/${ids.member[0]}/delete/`, {})).toBe(404);
+    expect(await postForm(page, url(999999), {})).toBe(404);
+    expect(await postForm(page, url(ids.member[0]), {})).toBe(200);
+    expect(await mcp.db(`print(json.dumps(ProjectJournalEntry.objects.filter(pk=${ids.member[0]}).exists()))`)).toBe(false);
+    await signInAs(page, 'demo');
+    await page.goto(`/projects/${projectId}/`);
+    expect(await postForm(page, url(ids.phase), {})).toBe(403);
+    expect(await postForm(page, url(ids.member[1]), {})).toBe(200);
+    await signInAs(page, 'pm2');
+    await page.goto('/');
+    expect(await postForm(page, url(ids.manager), {})).toBe(404);
+  });
+
+  test('deleting the last entry on a filtered page clamps pagination without losing the composer draft', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const entryId = await mcp.db(`
+p = Project.objects.get(pk=${projectId})
+u = get_user_model().objects.get(username='demo')
+entries = [ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', kind='question', phase=p.phase, body=f'Question {i}') for i in range(31)]
+ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', phase=p.phase, body='Not a question')
+print(json.dumps(entries[0].pk))
+`);
+    await page.goto(`/projects/${projectId}/?kind=question&page=2`);
+    await page.getByLabel('Journal entry', { exact: true }).fill('Keep this draft across deletion.');
+    const entry = page.locator(`#entry-${entryId}`);
+    await openJournalEdit(entry, 'Edit entry');
+    await entry.getByRole('textbox', { name: 'Edit entry', exact: true }).fill('');
+    page.once('dialog', dialog => dialog.accept());
+    await entry.getByRole('button', { name: 'Delete entry', exact: true }).click();
+    await expect(entry).toHaveCount(0);
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(30);
+    await expect(page.locator('#journal-pagination .project-pagination')).toHaveCount(0);
+    await expect(page.locator('#project-open-questions')).toHaveText('30 open questions');
+    await expect(page.getByRole('link', { name: 'Questions', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByLabel('Journal entry', { exact: true })).toHaveValue('Keep this draft across deletion.');
+    await page.reload();
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(30);
+  });
+});
+
+test.describe('project journal metadata', () => {
+  test('journal metadata uses plain entry types and one compact timestamp with full historical details on hover', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const ids = await mcp.db(`
+p = Project.objects.get(pk=${projectId})
+u = get_user_model().objects.get(username='demo')
+created = timezone.localtime().replace(month=1, day=15, hour=9, minute=30, second=0, microsecond=0)
+old = created.replace(year=created.year - 1)
+changed = created.replace(month=2, day=20, hour=11, minute=45)
+def entry(body, date, updated=None, parent=None):
+    e = ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', kind='question' if parent is None else 'note', phase='delivery', body=body, parent=parent)
+    ProjectJournalEntry.objects.filter(pk=e.pk).update(created_at=date, updated_at=updated)
+    return e
+edited = entry('An edited question', old, changed)
+reply = entry('An edited answer', old, changed, edited)
+plain = entry('A current-year question', created)
+older = entry('An older question', old)
+print(json.dumps({'edited': edited.pk, 'reply': reply.pk, 'plain': plain.pk, 'older': older.pk, 'year': created.year, 'old_year': old.year, 'created': old.isoformat(), 'changed': changed.isoformat()}))
+`);
+    await page.goto(`/projects/${projectId}/`);
+    const entry = page.locator(`#entry-${ids.edited}`);
+    const meta = entry.locator('> .journal-entry-meta');
+    const timestamp = meta.locator('.journal-time');
+    await expect(meta.locator('time')).toHaveCount(1);
+    await expect(meta.locator('.journal-phase')).toHaveCount(0);
+    await expect(meta.locator('.journal-kind')).toHaveText('Question');
+    await expect(meta.locator('.journal-kind')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(meta.locator('.journal-kind')).toHaveCSS('font-size', '12px');
+    await expect(timestamp).toHaveText('edited 20 Feb, 11:45');
+    await expect(timestamp).toHaveAttribute('data-created', ids.created);
+    const title = await timestamp.getAttribute('title');
+    expect(title).toContain(`Created: 15 Jan ${ids.old_year}, 09:30`);
+    expect(title).toContain(`Last changed: 20 Feb ${ids.year}, 11:45`);
+    expect(title).toContain('Phase at creation: Delivery');
+    const plain = page.locator(`#entry-${ids.plain} > .journal-entry-meta .journal-time`);
+    await expect(plain).toHaveText('15 Jan, 09:30');
+    await expect(page.locator(`#entry-${ids.older} > .journal-entry-meta .journal-time`)).toHaveText(`15 Jan ${ids.old_year}, 09:30`);
+    const replyMeta = entry.locator('.journal-reply-meta');
+    await expect(replyMeta.locator('time')).toHaveCount(1);
+    await expect(replyMeta.locator('.journal-time')).toHaveText('edited 20 Feb, 11:45');
+    await expect(replyMeta.locator('.journal-time')).toHaveAttribute('href', `#journal-reply-${ids.reply}`);
+    await openJournalEdit(entry, 'Edit entry');
+    await entry.getByRole('textbox', { name: 'Edit entry', exact: true }).fill('A fresh edit.');
+    await entry.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect(entry.locator('> .journal-body')).toHaveText('A fresh edit.');
+    await expect(meta.locator('time')).toHaveCount(1);
+    await expect(timestamp).toHaveAttribute('data-created', ids.created);
+    await expect(timestamp).not.toHaveAttribute('data-updated', ids.changed);
+    await expect(timestamp).toHaveAttribute('data-updated', await timestamp.locator('time').getAttribute('datetime'));
+    await expect(replyMeta.locator('.journal-time')).toHaveText('edited 20 Feb, 11:45');
+    await page.getByRole('button', { name: 'DE', exact: true }).click();
+    await expect(timestamp).toContainText('bearbeitet');
+    expect(await timestamp.getAttribute('title')).toContain('Erstellt:');
+    await page.setViewportSize({ width: 320, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+});
+
+test.describe('project journal editing', () => {
+  test('journal editing replaces entry and reply text in place and cancel restores it', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    await page.getByLabel('Journal entry', { exact: true }).fill('Original **entry**.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const entry = page.locator('[data-journal-entry]');
+    await openJournalReply(entry);
+    await entry.getByLabel('Reply', { exact: true }).fill('Original *reply*.');
+    await entry.getByRole('button', { name: 'Post reply', exact: true }).click();
+    for (const [item, label, original] of [
+      [entry, 'Edit entry', 'Original entry.'],
+      [entry.locator('.journal-reply'), 'Edit reply', 'Original reply.'],
+    ]) {
+      await openJournalEdit(item, label);
+      const textarea = item.getByRole('textbox', { name: label, exact: true });
+      await expect(textarea).toBeVisible();
+      await expect(item.locator('> .journal-body')).toHaveCount(0);
+      expect(await textarea.evaluate(el => el.closest('form').previousElementSibling.matches('.journal-entry-meta, .journal-reply-meta'))).toBe(true);
+      await textarea.fill('An unsaved draft.');
+      await item.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(item.locator('> .journal-body')).toHaveText(original);
+      await expect(textarea).toHaveCount(0);
+      await expect(item.getByRole('button', { name: label, exact: true })).toBeVisible();
+    }
+  });
+
+  test('journal edit buttons fetch fresh backend forms via Datastar without navigating or losing drafts', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    await page.getByLabel('Journal entry', { exact: true }).fill('Original entry.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const entry = page.locator('[data-journal-entry]');
+    const entryId = await entry.getAttribute('data-journal-entry');
+    await expect(entry.locator('.journal-edit textarea')).toHaveCount(0);
+    await expect(entry.getByRole('button', { name: 'Edit entry', exact: true })).toBeVisible();
+    await page.getByLabel('Journal entry', { exact: true }).fill('Keep my unposted entry.');
+    await openJournalReply(entry);
+    await entry.getByLabel('Reply', { exact: true }).fill('Keep my unposted reply.');
+    await mcp.db(`
+ProjectJournalEntry.objects.filter(pk=${entryId}).update(body='Fresh server text.')
+print(json.dumps(True))
+`);
+    const url = page.url();
+    const loaded = page.waitForResponse(response => response.url().includes(`/journal/${entryId}/edit/`) && response.request().method() === 'GET');
+    await openJournalEdit(entry, 'Edit entry');
+    expect((await loaded).headers()['content-type']).toContain('text/event-stream');
+    const editor = entry.locator('> [id^="journal-body-"]');
+    await expect(editor.getByRole('textbox', { name: 'Edit entry', exact: true })).toHaveValue('Fresh server text.');
+    await editor.getByRole('textbox', { name: 'Edit entry', exact: true }).fill('Saved **without navigation**.');
+    await editor.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect(entry.locator('> .journal-body strong')).toHaveText('without navigation');
+    await expect(editor.locator('textarea')).toHaveCount(0);
+    await expect(entry.getByRole('button', { name: 'Edit entry', exact: true })).toBeVisible();
+    await expect(page.getByLabel('Journal entry', { exact: true })).toHaveValue('Keep my unposted entry.');
+    await expect(entry.getByLabel('Reply', { exact: true })).toHaveValue('Keep my unposted reply.');
+    await expect(page).toHaveURL(url);
+  });
+
+  test('journal entries and replies can be edited with Markdown and last-changed timestamps', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    await page.getByLabel('Entry type', { exact: true }).selectOption('question');
+    await page.getByLabel('Journal entry', { exact: true }).fill('An original **question**.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const entry = page.locator('[data-journal-entry]');
+    const entryId = await entry.getAttribute('data-journal-entry');
+    const timestamp = entry.locator('> .journal-entry-meta .journal-time');
+    const created = await timestamp.getAttribute('data-created');
+    await expect(timestamp).toHaveAttribute('data-updated', '');
+    await openJournalEdit(entry, 'Edit entry');
+    const editor = entry.locator('> [id^="journal-body-"]');
+    const textarea = editor.getByRole('textbox', { name: 'Edit entry', exact: true });
+    await expect(textarea).toHaveValue('An original **question**.');
+    const initialHeight = await textarea.evaluate(el => el.clientHeight);
+    await textarea.fill(Array(15).fill('A longer draft.').join('\n'));
+    expect(await textarea.evaluate(el => el.clientHeight)).toBeGreaterThan(initialHeight + 100);
+    await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(editor.locator('textarea')).toHaveCount(0);
+    await openJournalEdit(entry, 'Edit entry');
+    await expect(textarea).toHaveValue('An original **question**.');
+    await textarea.fill('An edited **question** with `code`.');
+    await textarea.press('Control+Enter');
+    await expect(entry.locator('> .journal-body')).toHaveText('An edited question with code.');
+    await expect(entry.locator('> .journal-body strong')).toHaveText('question');
+    await expect(timestamp).toHaveAttribute('data-created', created);
+    const changed = timestamp;
+    await expect(changed).toContainText('edited');
+    const firstChange = await changed.locator('time').getAttribute('datetime');
+    expect(Date.parse(firstChange)).toBeGreaterThanOrEqual(Date.parse(created));
+    await openJournalReply(entry);
+    await entry.getByLabel('Reply', { exact: true }).fill('Original reply.');
+    await entry.getByRole('button', { name: 'Post reply', exact: true }).click();
+    const reply = entry.locator('.journal-reply');
+    await expect(reply.locator('.journal-time')).toHaveAttribute('data-updated', '');
+    await openJournalEdit(reply, 'Edit reply');
+    await reply.getByRole('textbox', { name: 'Edit reply', exact: true }).fill('An edited *reply*.');
+    await reply.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect(reply.locator('.journal-body em')).toHaveText('reply');
+    await expect(reply.locator('.journal-time')).toContainText('edited');
+    await expect(changed.locator('time')).toHaveAttribute('datetime', firstChange);
+    await page.reload();
+    await expect(reply.locator('.journal-body')).toHaveText('An edited reply.');
+    const saved = await mcp.db(`
+e = ProjectJournalEntry.objects.get(pk=${entryId})
+print(json.dumps({'author': e.author_label, 'kind': e.kind, 'phase': e.phase, 'parent': e.parent_id}))
+`);
+    expect(saved).toEqual({ author: 'demo', kind: 'question', phase: 'delivery', parent: null });
+    await page.locator('.lang-btn', { hasText: 'DE' }).click();
+    await expect(timestamp).toContainText('bearbeitet');
+    await expect(timestamp).toHaveAttribute('title', /Zuletzt geändert:/);
+  });
+
+  test('journal edits enforce authorship, project management and workspace boundaries', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    await page.getByLabel('Journal entry', { exact: true }).fill('Manager entry.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const managerId = await page.locator('[data-journal-entry]').getAttribute('data-journal-entry');
+    await signInAs(page, 'member1');
+    await page.goto(`/projects/${id}/`);
+    await expect(page.getByRole('button', { name: 'Edit entry', exact: true })).toHaveCount(0);
+    expect((await page.request.get(`/projects/${id}/journal/${managerId}/edit/`)).status()).toBe(403);
+    expect(await postForm(page, `/projects/${id}/journal/${managerId}/edit/`, { body: 'Unauthorized' })).toBe(403);
+    await page.getByLabel('Journal entry', { exact: true }).fill('Member entry.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const own = page.locator('[data-journal-entry]').filter({ hasText: 'Member entry.' });
+    const ownId = await own.getAttribute('data-journal-entry');
+    await openJournalEdit(own, 'Edit entry');
+    await own.getByRole('textbox', { name: 'Edit entry', exact: true }).fill('Edited by author.');
+    await own.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect(page.locator(`#entry-${ownId} > .journal-body`)).toHaveText('Edited by author.');
+    await signInAs(page, 'demo');
+    await page.goto(`/projects/${id}/`);
+    expect(await postForm(page, `/projects/${id}/journal/${ownId}/edit/`, { body: 'Edited by manager.' })).toBe(200);
+    const ids = await mcp.db(`
+p = Project.objects.get(pk=${id})
+e = ProjectJournalEntry.objects.create(project=p, kind='phase', phase='delivery', previous_phase='planned')
+other = Project.objects.filter(workspace=p.workspace).exclude(pk=p.pk).first()
+print(json.dumps({'phase': e.pk, 'other': other.pk}))
+`);
+    expect(await postForm(page, `/projects/${id}/journal/${ids.phase}/edit/`, { body: 'Rewrite history' })).toBe(403);
+    expect(await postForm(page, `/projects/${ids.other}/journal/${ownId}/edit/`, { body: 'Wrong project' })).toBe(404);
+    expect(await postForm(page, `/projects/${id}/journal/999999/edit/`, { body: 'Missing' })).toBe(404);
+    await page.reload();
+    await expect(page.locator(`#entry-${ownId} > .journal-body`)).toHaveText('Edited by manager.');
+    await expect(page.locator(`#entry-${ownId} > .journal-entry-meta > strong`)).toHaveText('member1');
+    await expect(page.locator(`#entry-${ids.phase} .journal-edit`)).toHaveCount(0);
+    await postForm(page, '/workspaces/', { name: 'Separate editing workspace' });
+    expect(await postForm(page, `/projects/${id}/journal/${ownId}/edit/`, { body: 'Wrong workspace' })).toBe(404);
+  });
+
+  test('journal edit validation preserves drafts, filters and pagination without false change timestamps', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const entryId = await mcp.db(`
+p = Project.objects.get(pk=${id})
+u = get_user_model().objects.get(username='demo')
+for i in range(31):
+    e = ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', kind='decision', phase=p.phase, body=f'Decision {i}')
+print(json.dumps(p.journal.order_by('created_at', 'id').first().pk))
+`);
+    await page.goto(`/projects/${id}/?kind=decision&page=2`);
+    const entry = page.locator(`#entry-${entryId}`);
+    await openJournalEdit(entry, 'Edit entry');
+    const editor = entry.locator('> [id^="journal-body-"]');
+    await editor.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect(page).toHaveURL(/kind=decision.*page=2/);
+    await expect(entry.locator('> .journal-entry-meta .journal-time')).toHaveAttribute('data-updated', '');
+    await expect(entry.getByRole('button', { name: 'Edit entry', exact: true })).toBeVisible();
+    expect(await postForm(page, `/projects/${id}/journal/${entryId}/edit/`, { body: ' ', journal_kind: 'decision', journal_page: '2' })).toBe(400);
+    expect(await postForm(page, `/projects/${id}/journal/${entryId}/edit/`, { body: 'x'.repeat(20001), journal_kind: 'decision', journal_page: '2' })).toBe(400);
+    await openJournalEdit(entry, 'Edit entry');
+    await editor.getByRole('textbox', { name: 'Edit entry', exact: true }).fill('Invalid draft');
+    await editor.locator('textarea').evaluate(el => { el.required = false; el.value = '   '; });
+    await editor.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect(editor.getByRole('textbox', { name: 'Edit entry', exact: true })).toBeVisible();
+    await expect(editor.getByRole('alert')).toBeVisible();
+    await expect(entry.locator('> .journal-body')).toHaveCount(0);
+    await expect(editor.getByRole('textbox', { name: 'Edit entry', exact: true })).toHaveValue('   ');
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(1);
+    await editor.getByRole('textbox', { name: 'Edit entry', exact: true }).fill('A corrected **decision**.');
+    await editor.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect(page).toHaveURL(/kind=decision.*page=2/);
+    await expect(entry.locator('> .journal-body strong')).toHaveText('decision');
+    await expect(entry.locator('> .journal-entry-meta time')).toHaveCount(1);
+    await expect(entry.locator('> .journal-entry-meta .journal-time')).toContainText('edited');
+  });
+});
+
+test.describe('project journal Markdown and textareas', () => {
+  test('journal entries and replies render safe Markdown after posting and reloading', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    await page.getByLabel('Journal entry', { exact: true }).fill([
+      '## Journal heading', '', '**Important** and *thoughtful* with `code`.', '',
+      '- First item', '- Second item', '', '> A quotation', '',
+      '```js', 'const answer = 42;', '```', '',
+      '[Documentation](https://example.com/docs)', 'https://example.com/plain', '',
+      '<script>window.journalXss = true</script>',
+      '<img src=x onerror="window.journalXss = true">',
+      '[Unsafe](javascript:alert(1))',
+    ].join('\n'));
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const entry = page.locator('[data-journal-entry]');
+    const body = entry.locator(':scope > .journal-body');
+    await expect(body.locator('h2')).toHaveText('Journal heading');
+    await expect(body.locator('strong')).toHaveText('Important');
+    await expect(body.locator('em')).toHaveText('thoughtful');
+    await expect(body.locator('li')).toHaveText(['First item', 'Second item']);
+    await expect(body.locator('blockquote')).toContainText('A quotation');
+    await expect(body.locator('pre code')).toContainText('const answer = 42;');
+    await expect(body.getByRole('link', { name: 'Documentation' })).toHaveAttribute('href', 'https://example.com/docs');
+    await expect(body.getByRole('link', { name: 'https://example.com/plain', exact: true })).toHaveAttribute('href', 'https://example.com/plain');
+    await expect(body.locator('script, img, [onerror], a[href^="javascript:"]')).toHaveCount(0);
+    await expect(body).toContainText('<script>');
+    expect(await page.evaluate(() => window.journalXss)).toBeUndefined();
+    await openJournalReply(entry);
+    await entry.getByLabel('Reply', { exact: true }).fill('A **Markdown reply** with `inline code`.\n\n1. Next step');
+    await entry.getByRole('button', { name: 'Post reply', exact: true }).click();
+    await expect(entry.locator('.journal-reply strong').last()).toHaveText('Markdown reply');
+    await expect(entry.locator('.journal-reply code')).toHaveText('inline code');
+    await expect(entry.locator('.journal-reply ol li')).toHaveText('Next step');
+    await page.reload();
+    await expect(body.locator('h2')).toHaveText('Journal heading');
+    await expect(entry.locator('.journal-reply .journal-body strong')).toHaveText('Markdown reply');
+  });
+
+  test('journal composer and reply textareas grow and shrink with their content', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    const composer = page.getByLabel('Journal entry', { exact: true });
+    const longText = Array.from({ length: 18 }, (_, i) => `Line ${i + 1}: a thought worth remembering.`).join('\n');
+    const checkGrowth = async textarea => {
+      const initial = await textarea.evaluate(el => el.getBoundingClientRect().height);
+      await textarea.fill(longText);
+      await expect.poll(() => textarea.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThan(initial + 100);
+      expect(await textarea.evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+      await textarea.fill('Short again.');
+      await expect.poll(() => textarea.evaluate(el => el.getBoundingClientRect().height)).toBeLessThanOrEqual(initial + 1);
+    };
+    await checkGrowth(composer);
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(1);
+    await openJournalReply(page.locator('[data-journal-entry]'));
+    await checkGrowth(page.getByLabel('Reply', { exact: true }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await checkGrowth(composer);
+    await checkGrowth(page.getByLabel('Reply', { exact: true }));
+  });
+});
+
+test.describe('text box submission shortcuts', () => {
+  test('Ctrl+Enter posts journal entries and Cmd+Enter submits only the focused reply form', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    const composer = page.getByLabel('Journal entry', { exact: true });
+    await composer.fill('A first thought.');
+    await composer.press('Enter');
+    await composer.press('Shift+Enter');
+    await expect(composer).toHaveValue('A first thought.\n\n');
+    await composer.press('Control+Enter');
+    const note = page.locator('[data-journal-entry]').filter({ hasText: 'A first thought.' });
+    await expect(note).toHaveCount(1);
+    await composer.fill('Leave this other draft alone.');
+    await openJournalReply(note);
+    await note.getByLabel('Reply', { exact: true }).fill('A reply, not a new entry.');
+    await note.getByLabel('Reply', { exact: true }).press('Meta+Enter');
+    await expect(note.locator('.journal-reply')).toHaveCount(1);
+    await expect(note.locator('.journal-reply')).toContainText('A reply, not a new entry.');
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(1);
+    await composer.fill('A second thought.');
+    await composer.press('Control+Enter');
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(2);
+  });
+
+  test('text box shortcuts respect validation, disabled actions, readonly fields, repeats and composition', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    const composer = page.getByLabel('Journal entry', { exact: true });
+    const submit = page.getByRole('button', { name: 'Post entry', exact: true });
+    const posts = [];
+    page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+    await composer.press('Control+Enter');
+    expect(await composer.evaluate(el => el.validity.valid)).toBe(false);
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(0);
+    await composer.fill('Submit only when ready.');
+    await submit.evaluate(el => { el.disabled = true; });
+    await composer.press('Control+Enter');
+    await submit.evaluate(el => { el.disabled = false; });
+    await composer.evaluate(el => { el.readOnly = true; });
+    await composer.press('Control+Enter');
+    await composer.evaluate(el => { el.readOnly = false; });
+    await composer.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, repeat: true });
+    await composer.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true });
+    expect(posts).toHaveLength(0);
+    await composer.press('Control+Enter');
+    await expect(page.locator('[data-journal-entry]')).toContainText('Submit only when ready.');
+    expect(posts).toHaveLength(1);
+  });
+
+  test('Ctrl+Enter saves text areas and single-line text boxes in Datastar drawers', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const id = await bar.getAttribute('data-task-id');
+    await bar.click();
+    const drawer = page.locator('#task-popover');
+    await expect(drawer).toBeVisible();
+    await drawer.getByLabel('Description', { exact: true }).fill('Saved with the keyboard.');
+    await drawer.getByLabel('Description', { exact: true }).press('Control+Enter');
+    await expect(drawer).toHaveCount(0);
+    await page.locator(`#bar-${id}`).click();
+    await expect(drawer.getByLabel('Description', { exact: true })).toHaveValue('Saved with the keyboard.');
+    await drawer.getByLabel('Title', { exact: true }).fill('Keyboard-saved task');
+    await drawer.getByLabel('Title', { exact: true }).press('Control+Enter');
+    await expect(drawer).toHaveCount(0);
+    await expect(page.locator(`#bar-${id}`)).toContainText('Keyboard-saved task');
+  });
+
+  test('Ctrl+Enter uses the primary submitter and never falls through to a destructive secondary action', async ({ appPage: page }) => {
+    await enableRoadmap(page);
+    const description = page.getByLabel('Public roadmap description', { exact: true });
+    const form = description.locator('xpath=ancestor::form');
+    const save = form.getByRole('button', { name: 'Save', exact: true });
+    const posts = [];
+    page.on('request', request => { if (request.method() === 'POST') posts.push(request); });
+    await description.fill('A keyboard-friendly roadmap.');
+    await save.evaluate(el => { el.disabled = true; });
+    await description.press('Control+Enter');
+    expect(posts).toHaveLength(0);
+    await expect(page.locator('#public-roadmap-link')).toBeVisible();
+    await save.evaluate(el => { el.disabled = false; });
+    await description.press('Control+Enter');
+    await expect(page.locator('#public-roadmap-link')).toBeVisible();
+    await expect(description).toHaveValue('A keyboard-friendly roadmap.');
+    await expect.poll(() => posts.length).toBe(1);
+    expect(posts[0].postData()).toContain('action=save');
+    await page.reload();
+    await expect(page.locator('#public-roadmap-link')).toBeVisible();
+    await expect(description).toHaveValue('A keyboard-friendly roadmap.');
+  });
+});
+
+test.describe('project phase hold', () => {
+  for (const initiallyEmpty of [true, false]) {
+    test(`phase changes avoid missing patch targets with an ${initiallyEmpty ? 'empty' : 'existing'} journal and on the Plan tab`, async ({ appPage: page }) => {
+      const errors = [];
+      page.on('console', message => {
+        // Datastar logs this Error through console.warn rather than throwing.
+        if (message.type() === 'error' || message.text().includes('PatchElementsNoTargetsFound')) errors.push(message.text());
+      });
+      page.on('pageerror', error => errors.push(error.message));
+      const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+      await page.goto(`/projects/${id}/`);
+      if (!initiallyEmpty) {
+        await page.getByLabel('Journal entry', { exact: true }).fill('Keep the existing journal.');
+        await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+        await expect(page.locator('[data-journal-entry]')).toHaveCount(1);
+      }
+      await expect(page.locator('.project-lifecycle-control')).toHaveAttribute('data-phase-ready', 'true');
+      for (const [index, phase] of ['discovery', 'shaping'].entries()) {
+        const button = page.locator(`.phase-step[data-phase="${phase}"]`);
+        await button.focus();
+        await page.keyboard.down('Enter');
+        await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', phase);
+        await page.keyboard.up('Enter');
+        await expect(button).toHaveAttribute('data-hold-state', 'success');
+        await expect(page.locator('[data-journal-entry]')).toHaveCount(index + (initiallyEmpty ? 1 : 2));
+        await expect(page.locator('.project-journal-empty')).not.toBeVisible();
+        expect(errors).toEqual([]);
+      }
+      await page.getByRole('link', { name: 'Plan', exact: true }).click();
+      await expect(page.locator('.journal-entries')).toHaveCount(0);
+      await expect(page.locator('.project-lifecycle-control')).toHaveAttribute('data-phase-ready', 'true');
+      const review = page.locator('.phase-step[data-phase="review"]');
+      await review.focus();
+      await page.keyboard.down('Enter');
+      await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'review');
+      await page.keyboard.up('Enter');
+      await expect(review).toHaveAttribute('data-hold-state', 'success');
+      expect(errors).toEqual([]);
+      await page.getByRole('link', { name: 'Workspace', exact: true }).click();
+      await expect(page.locator('[data-journal-entry]')).toHaveCount(initiallyEmpty ? 3 : 4);
+      await expect(page.locator('.project-journal-empty')).not.toBeVisible();
+    });
+  }
+
+  test('phase buttons cancel short presses and celebrate only after the server commits', async ({ appPage: page }, testInfo) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    const button = page.locator('.project-lifecycle button[data-phase="discovery"]');
+    await expect(button).toBeVisible();
+    await expect(page.locator('.project-lifecycle-control')).toHaveAttribute('data-hold-duration', '350');
+    const requests = [];
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    await page.route(`**/projects/${id}/phase/`, async route => {
+      requests.push(route.request());
+      await gate;
+      await route.continue();
+    });
+    await page.getByLabel('Journal entry', { exact: true }).fill('Keep this unposted thought.');
+    await button.click();
+    await expect(button).not.toHaveAttribute('data-hold-state', 'holding');
+    const box = await button.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(button).toHaveAttribute('data-hold-state', 'holding');
+    await expect.poll(() => button.evaluate(el => parseFloat(el.style.getPropertyValue('--hold-progress')))).toBeGreaterThan(0.15);
+    await page.mouse.up();
+    await expect(button).not.toHaveAttribute('data-hold-state', 'holding');
+    expect(requests).toHaveLength(0);
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'delivery');
+    try {
+      await page.mouse.down();
+      await expect.poll(() => requests.length).toBe(1);
+      await page.mouse.up();
+      await expect(button).toHaveAttribute('data-hold-state', 'saving');
+      await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'delivery');
+      await page.getByLabel('Journal entry', { exact: true }).fill('Another thought for later.');
+      release();
+      await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'discovery');
+      await expect(button).toHaveAttribute('data-hold-state', 'success');
+      await expect(button).toHaveAttribute('aria-current', 'step');
+      await expect(page.getByRole('status')).toContainText('Discovery');
+      await page.screenshot({ path: testInfo.outputPath('phase-saved.png'), animations: 'disabled' });
+      await expect(page.getByLabel('Project phase', { exact: true })).toHaveCount(0);
+      await expect(page.getByLabel('Reason for phase change', { exact: true })).toHaveCount(0);
+      await expect(page.getByLabel('Journal entry', { exact: true })).toHaveValue('Another thought for later.');
+      await expect(page.locator('[data-journal-entry]')).toHaveCount(1);
+      await expect(page.locator('[data-journal-entry]')).toContainText('Delivery → Discovery');
+      await expect(page.locator('[data-journal-entry] > .journal-body')).toHaveCount(0);
+      expect(requests).toHaveLength(1);
+      await page.reload();
+      await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'discovery');
+      await expect(page.locator('[data-journal-entry]')).toHaveCount(1);
+    } finally { release(); }
+  });
+
+  test('phase hold supports keyboard cancellation and reduced-motion confirmation on the Plan tab', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(`/projects/${id}/?tab=plan`);
+    const button = page.locator('.project-lifecycle button[data-phase="review"]');
+    await expect(button).toBeVisible();
+    await button.focus();
+    await page.keyboard.down('Space');
+    await expect(button).toHaveAttribute('data-hold-state', 'holding');
+    await page.keyboard.press('Escape');
+    await page.keyboard.up('Space');
+    await expect(button).not.toHaveAttribute('data-hold-state', 'holding');
+    await page.keyboard.down('Enter');
+    await expect(button).toHaveAttribute('data-hold-state', 'holding');
+    await page.getByRole('link', { name: 'Workspace', exact: true }).focus();
+    await page.keyboard.up('Enter');
+    await expect(button).not.toHaveAttribute('data-hold-state', 'holding');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'delivery');
+    await button.focus();
+    await page.keyboard.down('Space');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'review');
+    await page.keyboard.up('Space');
+    await expect(button).toBeFocused();
+    await expect(button).toHaveAttribute('data-hold-state', 'success');
+    await expect(button).toHaveCSS('animation-name', 'none');
+    await expect(page).toHaveURL(`/projects/${id}/?tab=plan`);
+    await page.getByRole('link', { name: 'Workspace', exact: true }).click();
+    await expect(page.locator('[data-journal-entry]')).toContainText('Delivery → Review');
+  });
+
+  test('phase hold cancels touch scrolling and confirms a deliberate touch hold', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.goto(`/projects/${id}/`);
+    const button = page.locator('.project-lifecycle button[data-phase="discovery"]');
+    await expect(button).toBeVisible();
+    await button.scrollIntoViewIfNeeded();
+    const box = await button.boundingBox();
+    const touch = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const client = await page.context().newCDPSession(page);
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [touch] });
+    await expect(button).toHaveAttribute('data-hold-state', 'holding');
+    await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: touch.x + 35, y: touch.y }] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(button).not.toHaveAttribute('data-hold-state', 'holding');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'delivery');
+    await button.scrollIntoViewIfNeeded();
+    const next = await button.boundingBox();
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: next.x + next.width / 2, y: next.y + next.height / 2 }] });
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'discovery');
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await client.detach();
+  });
+
+  test('phase hold preserves filtered journals and rejects conflicting transitions without celebration', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/?kind=decision`);
+    const review = page.locator('.phase-step[data-phase="review"]');
+    await review.focus();
+    await page.keyboard.down('Enter');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'review');
+    await page.keyboard.up('Enter');
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(0);
+    await expect(page).toHaveURL(`/projects/${id}/?kind=decision`);
+    await page.goto(`/projects/${id}/`);
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(1);
+    await mcp.db(`
+p = Project.objects.get(pk=${id})
+Project.objects.filter(pk=p.pk).update(phase='completed', completed_at=timezone.now())
+c = GitLabConnection.objects.create(workspace=p.workspace, instance_url='https://gitlab.example.test')
+other = Project.objects.filter(workspace=p.workspace).exclude(pk=p.pk).first()
+GitLabProjectBinding.objects.create(project=p, connection=c, prefix='Portal', normalized_prefix='portal', active_prefix=None)
+GitLabProjectBinding.objects.create(project=other, connection=c, prefix='Portal', normalized_prefix='portal', active_prefix='portal')
+print(json.dumps(True))
+`);
+    await page.reload();
+    const discovery = page.locator('.phase-step[data-phase="discovery"]');
+    await discovery.focus();
+    await page.keyboard.down('Enter');
+    await expect(page.getByRole('status')).toContainText('Another active project');
+    await page.keyboard.up('Enter');
+    await expect(discovery).not.toHaveAttribute('data-hold-state', 'success');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'completed');
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(1);
+    await page.reload();
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'completed');
+  });
+
+  test('phase hold explains the interaction and confirms saved changes in German', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    await page.locator('.lang-btn', { hasText: 'DE' }).click();
+    await expect(page.locator('.phase-step[data-phase="review"]')).toHaveAccessibleDescription(/Halte eine Phase gedrückt.*Leertaste/);
+    const button = page.locator('.phase-step[data-phase="review"]');
+    await button.click();
+    await expect(page.getByRole('status')).toContainText('Halte etwas länger gedrückt');
+    await button.focus();
+    await page.keyboard.down('Enter');
+    await expect(page.getByRole('status')).toContainText('Noch einen Moment');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'review');
+    await page.keyboard.up('Enter');
+    await expect(page.getByRole('status')).toContainText('Neue Phase: Rückblick. Alles gespeichert.');
+    await expect(page.locator('[data-journal-entry]')).toContainText('Umsetzung → Rückblick');
+  });
+
+  test('phase hold handles failed requests without celebrating or changing committed state', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    const button = page.locator('.project-lifecycle button[data-phase="discovery"]');
+    await expect(button).toBeVisible();
+    await page.route(`**/projects/${id}/phase/`, route => route.fulfill({ status: 403, body: 'Forbidden' }));
+    await button.focus();
+    await page.keyboard.down('Enter');
+    await expect(page.getByRole('status')).toContainText('Could not');
+    await page.keyboard.up('Enter');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'delivery');
+    await expect(button).not.toHaveAttribute('data-hold-state', 'success');
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(0);
+    await page.unroute(`**/projects/${id}/phase/`);
+    await page.keyboard.down('Enter');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'discovery');
+    await page.keyboard.up('Enter');
+    await signInAs(page, 'member1');
+    await page.goto(`/projects/${id}/`);
+    await expect(page.locator('.project-lifecycle button')).toHaveCount(7);
+    for (const item of await page.locator('.project-lifecycle button').all()) await expect(item).toBeDisabled();
+  });
+});
+
+test.describe('project workspace', () => {
+  test('project phase migration preserves execution projects and leaves legacy ideas untouched', async ({ workerServer }) => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'nano-project-phases-'));
+    try {
+      const { stdout } = await promisify(execFile)('uv', ['run', 'python', 'src/manage.py', 'shell', '-c', `
+import json
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.utils import timezone
+executor = MigrationExecutor(connection)
+executor.migrate([('data', '0035_project_public_roadmap_visible')])
+apps = executor.loader.project_state([('data', '0035_project_public_roadmap_visible')]).apps
+workspace = apps.get_model('data', 'Workspace').objects.create(name='Historical workspace')
+Project = apps.get_model('data', 'Project')
+active = Project.objects.create(workspace=workspace, name='Existing delivery')
+finished = Project.objects.create(workspace=workspace, name='Existing completion', completed_at=timezone.now())
+apps.get_model('data', 'Idea').objects.create(workspace=workspace, title='Leave this alone', body='Historical notes', status='parked')
+executor = MigrationExecutor(connection)
+executor.migrate([('data', '0036_project_workspace')])
+apps = executor.loader.project_state([('data', '0036_project_workspace')]).apps
+Project, Idea = apps.get_model('data', 'Project'), apps.get_model('data', 'Idea')
+print(json.dumps({'phases': list(Project.objects.order_by('id').values_list('phase', flat=True)), 'ideas': list(Idea.objects.values('title', 'body', 'status')), 'new_phase': Project.objects.create(workspace_id=workspace.pk, name='New possibility').phase}))
+`], { cwd: path.resolve(__dirname, '../..'), env: djangoEnv({ DJANGO_DB_PATH: path.join(dir, 'migration.e2e.sqlite3') }) });
+      const result = JSON.parse(stdout.trim().split('\n').at(-1));
+      expect(result.phases).toEqual(['delivery', 'completed']);
+      expect(result.new_phase).toBe('idea');
+      expect(result.ideas).toEqual([{ title: 'Leave this alone', body: 'Historical notes', status: 'parked' }]);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  test('project workspace captures an idea through planning without conversion', async ({ appPage: page }) => {
+    expect((await page.goto('/projects/')).status()).toBe(200);
+    await page.getByRole('button', { name: 'Add Project', exact: true }).click();
+    await page.getByLabel('Project name', { exact: true }).fill('A calmer onboarding');
+    await page.getByRole('button', { name: 'Create project', exact: true }).click();
+    await expect(page).toHaveURL(/\/projects\/\d+\/$/);
+    const projectUrl = page.url();
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'idea');
+    await expect(page.getByRole('link', { name: 'Ideas', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'A calmer onboarding', exact: true })).toBeVisible();
+    await page.getByRole('navigation', { name: 'Project views', exact: true }).getByRole('link', { name: 'Project', exact: true }).click();
+    const editor = page.locator('#project-detail-editor');
+    await editor.getByLabel('Description', { exact: true }).fill('New users reach their first success unaided.\nReview interview notes.');
+    await editor.getByRole('button', { name: 'Save project', exact: true }).click();
+    await page.getByRole('link', { name: 'Workspace', exact: true }).click();
+    await expect(page.getByRole('region', { name: 'Project overview' })).toContainText('New users reach their first success unaided.');
+    await page.getByLabel('Journal entry', { exact: true }).fill('Support mentioned that setup feels overwhelming.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const note = page.locator('[data-journal-entry]').filter({ hasText: 'Support mentioned' });
+    await expect(note).toContainText('demo');
+    await expect(note.locator('> .journal-entry-meta .journal-time')).toHaveAttribute('data-phase', 'idea');
+    await page.getByLabel('Entry type', { exact: true }).selectOption('question');
+    await page.getByLabel('Journal entry', { exact: true }).fill('Which step causes the most confusion?');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const question = page.locator('[data-journal-entry]').filter({ hasText: 'Which step' });
+    await openJournalReply(question);
+    await question.getByLabel('Reply', { exact: true }).fill('Ask Julia for the latest support tickets.');
+    await question.getByRole('button', { name: 'Post reply', exact: true }).click();
+    await expect(question).toContainText('Ask Julia');
+    await question.getByRole('button', { name: 'Mark answered', exact: true }).click();
+    await expect(question).toContainText('Answered');
+    await page.getByLabel('Entry type', { exact: true }).selectOption('update');
+    await page.getByLabel('Journal entry', { exact: true }).fill('The interviews confirmed the problem.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    await expect(page.locator('[data-journal-entry]').filter({ hasText: 'The interviews confirmed' })).toBeVisible();
+    const shaping = page.locator('.phase-step[data-phase="shaping"]');
+    await shaping.scrollIntoViewIfNeeded();
+    await shaping.focus();
+    await page.keyboard.down('Enter');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'shaping');
+    await page.keyboard.up('Enter');
+    await expect(page.locator('[data-journal-entry]').filter({ hasText: 'Idea → Shaping' })).toBeVisible();
+    await page.getByLabel('Entry type', { exact: true }).selectOption('decision');
+    await page.getByLabel('Journal entry', { exact: true }).fill('Keep login unchanged because it already works well.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    await page.getByRole('link', { name: 'Decisions', exact: true }).click();
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(1);
+    await expect(page.locator('[data-journal-entry]')).toContainText('Keep login unchanged');
+    await page.reload();
+    await expect(page.locator('[data-journal-entry]')).toContainText('Keep login unchanged');
+    await page.getByRole('link', { name: 'Plan', exact: true }).click();
+    await expect(page.getByRole('heading', { name: /^Tasks/ })).toBeVisible();
+    await expect(page.locator('#project-detail-page')).toContainText('No tasks yet.');
+    await page.goto(projectUrl);
+    await expect(note).toBeVisible();
+    await expect(question).toContainText('Ask Julia');
+    await expect(page.getByRole('region', { name: 'Project overview' })).toContainText('Review interview notes');
+    await page.goto('/projects/?phase=shaping');
+    await expect(page.getByRole('link', { name: 'A calmer onboarding', exact: true })).toBeVisible();
+    await page.goto('/projects/?phase=idea');
+    await expect(page.getByRole('link', { name: 'A calmer onboarding', exact: true })).toHaveCount(0);
+  });
+
+  test('project library shows active projects by default without knowing their phase', async ({ appPage: page }) => {
+    await mcp.db(`
+Project.objects.filter(name='API Migration').update(phase='completed', completed_at=timezone.now())
+Project.objects.filter(name='Infra hardening').update(phase='parked')
+Project.objects.filter(name='Onboarding revamp').update(phase='shaping')
+print(json.dumps(True))
+`);
+    const cards = page.locator('.project-library-card h2');
+    const filter = page.getByLabel('Filter projects by status', { exact: true });
+    await page.goto('/projects/');
+    await expect(filter).toHaveValue('active');
+    await expect(cards).toHaveText(['Onboarding revamp']);
+    await filter.selectOption('inactive');
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await expect(page).toHaveURL(/phase=inactive/);
+    await expect(cards).toHaveText(['API Migration', 'Infra hardening']);
+    await filter.selectOption('all');
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await expect(cards).toHaveCount(3);
+    await filter.selectOption('completed');
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await expect(cards).toHaveText(['API Migration']);
+  });
+
+  test('project workspace synchronizes completion and keeps journal phases immutable', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    await expect(page.locator('.project-phase-control')).toHaveCount(0);
+    await page.getByLabel('Journal entry', { exact: true }).fill('Before completion.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    await expect(page.locator('[data-journal-entry]')).toContainText('Before completion.');
+    const completed = page.locator('.phase-step[data-phase="completed"]');
+    await completed.scrollIntoViewIfNeeded();
+    await completed.focus();
+    await page.keyboard.down('Enter');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'completed');
+    await page.keyboard.up('Enter');
+    await expect(completed).toHaveAttribute('data-hold-state', 'success');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'completed');
+    await page.goto('/');
+    await expect(page.locator(`#proj-${id}`)).toHaveCount(0);
+    await page.goto(`/projects/${id}/`);
+    const discovery = page.locator('.phase-step[data-phase="discovery"]');
+    await discovery.scrollIntoViewIfNeeded();
+    await discovery.focus();
+    await page.keyboard.down('Enter');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'discovery');
+    await page.keyboard.up('Enter');
+    await expect(page.locator('[data-journal-entry]').filter({ hasText: 'Before completion.' }).locator('> .journal-entry-meta .journal-time')).toHaveAttribute('data-phase', 'delivery');
+    await page.goto('/');
+    await expect(page.locator(`#proj-${id}`)).toBeVisible();
+  });
+
+  test('project workspace allows member discussion but protects planning and tenant boundaries', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    await page.getByLabel('Entry type', { exact: true }).selectOption('question');
+    await page.getByLabel('Journal entry', { exact: true }).fill('Private planning question');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const entryId = await page.locator('[data-journal-entry]').getAttribute('data-journal-entry');
+    await signInAs(page, 'member1');
+    await page.goto(`/projects/${id}/`);
+    await expect(page.getByText('Edit project', { exact: true })).toHaveCount(0);
+    await expect(page.getByLabel('Project phase', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Mark answered', exact: true })).toHaveCount(0);
+    await page.getByLabel('Journal entry', { exact: true }).fill('<script>window.journalXss = true</script>');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    await expect(page.locator('[data-journal-entry]').filter({ hasText: '<script>' })).toBeVisible();
+    expect(await page.evaluate(() => window.journalXss)).toBeUndefined();
+    expect(await postForm(page, `/projects/${id}/phase/`, { phase: 'completed' })).toBe(403);
+    expect(await postForm(page, `/projects/${id}/journal/${entryId}/resolve/`, {})).toBe(403);
+    await signInAs(page, 'demo');
+    await postForm(page, '/workspaces/', { name: 'Separate workspace' });
+    expect((await page.goto(`/projects/${id}/`)).status()).toBe(404);
+    await page.goto('/');
+    expect(await postForm(page, `/projects/${id}/journal/`, { body: 'Cross tenant', kind: 'note' })).toBe(404);
+    expect((await page.goto('/ideas/')).status()).toBe(404);
+  });
+  test('project workspace validates contributions and never publishes private planning', async ({ appPage: page, browser }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    expect(await postForm(page, `/projects/${id}/journal/`, { kind: 'note', body: '   ' })).toBe(400);
+    expect(await postForm(page, `/projects/${id}/journal/`, { kind: 'phase', body: 'Fake phase event' })).toBe(400);
+    expect(await postForm(page, `/projects/${id}/phase/`, { phase: 'invalid' })).toBe(400);
+    await page.reload();
+    await expect(page.locator('[data-journal-entry]')).toHaveCount(0);
+    await page.getByLabel('Journal entry', { exact: true }).fill('Confidential discussion');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const entry = await page.locator('[data-journal-entry]').getAttribute('data-journal-entry');
+    expect(await postForm(page, `/projects/${id}/journal/${entry}/reply/`, { body: ' ' })).toBe(400);
+    expect(await postForm(page, `/projects/${id}/journal/999999/reply/`, { body: 'Orphan reply' })).toBe(404);
+    const roadmap = await enableRoadmap(page);
+    const context = await browser.newContext();
+    try {
+      const visitor = await context.newPage();
+      await visitor.goto(new URL(roadmap, page.url()).href);
+      await expect(visitor.locator('body')).not.toContainText('Confidential');
+      await expect(visitor.getByRole('heading', { name: 'API Migration', exact: true })).toBeVisible();
+    } finally { await context.close(); }
+  });
+
+  test('project detail matches the approved simplified layout at the recorded viewport', async ({ appPage: page }, testInfo) => {
+    await page.setViewportSize({ width: 2493, height: 1287 });
+    await page.goto('/projects/');
+    await page.getByRole('button', { name: 'Add Project', exact: true }).click();
+    await page.getByLabel('Project name', { exact: true }).fill('New project');
+    await page.getByRole('button', { name: 'Create project', exact: true }).click();
+    await page.getByRole('link', { name: 'Project', exact: true }).click();
+    await page.getByLabel('Description', { exact: true }).fill('A project description long enough to wrap naturally within the narrow brief card.');
+    await page.getByRole('button', { name: 'Save project', exact: true }).click();
+    await page.getByRole('link', { name: 'Workspace', exact: true }).click();
+    await page.locator('.lang-btn', { hasText: 'DE' }).click();
+    const detail = page.locator('#project-detail-page');
+    await expect(detail.locator('header > span, header .project-eyebrow, #project-phase-hint')).toHaveCount(0);
+    await expect(detail.locator('.project-brief > p, .project-phase-control > p, .project-composer > p, .project-journal-heading > span')).toHaveCount(0);
+    await expect(detail.locator('.phase-step[data-phase="discovery"]')).toHaveAccessibleDescription(/Halte eine Phase gedrückt.*Leertaste/);
+    await expect(detail.locator('.phase-step')).toHaveCount(7);
+    await expect(detail.locator('#project-phase-feedback')).toHaveAttribute('aria-live', 'polite');
+    const brief = detail.locator('.project-brief');
+    await expect(brief.locator('h2')).toHaveCSS('font-size', '18px');
+    await expect(brief.locator('h2')).toHaveCSS('line-height', '26px');
+    for (const label of await brief.locator('h3').all()) {
+      await expect(label).toHaveCSS('font-size', '12px');
+      await expect(label).toHaveCSS('line-height', '18px');
+    }
+    for (const body of await brief.locator('.journal-body, .brief-placeholder').all()) {
+      await expect(body).toHaveCSS('font-size', '14px');
+      await expect(body).toHaveCSS('line-height', '22px');
+    }
+    await expect(detail.locator('.project-composer h2')).toHaveCSS('font-size', '14px');
+    await expect(detail.locator('.project-phase-control, #phase-control-title')).toHaveCount(0);
+    expect((await brief.boundingBox()).width).toBe(320);
+    const title = await detail.locator('h1').boundingBox();
+    const composer = await detail.locator('.project-composer').boundingBox();
+    expect(title.x).toBeCloseTo(composer.x, 0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath('approved-project-detail-2493.png'), animations: 'disabled' });
+  });
+
+  test('compact journal keeps answers visible and opens only the requested reply form', async ({ appPage: page }, testInfo) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    const composer = page.getByLabel('Journal entry', { exact: true });
+    await composer.fill('Keep the setup flow familiar.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    await page.getByLabel('Entry type', { exact: true }).selectOption('question');
+    await composer.fill('Can we reuse the existing login?');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    const question = page.locator('[data-journal-entry]').filter({ hasText: 'Can we reuse' });
+    const note = page.locator('[data-journal-entry]').filter({ hasText: 'Keep the setup' });
+    await expect(question.getByLabel('Reply', { exact: true })).not.toBeVisible();
+    await expect(note.getByLabel('Reply', { exact: true })).not.toBeVisible();
+    expect((await page.locator('.project-composer').boundingBox()).height).toBeLessThan(210);
+    expect((await note.boundingBox()).height).toBeLessThan(150);
+    const replyButton = question.getByRole('button', { name: 'Reply', exact: true });
+    const replyCount = question.locator('.journal-reply-count');
+    await replyButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(question.getByLabel('Reply', { exact: true })).toBeVisible();
+    await question.getByLabel('Reply', { exact: true }).fill('A reply draft survives a phase change.');
+    const shaping = page.locator('.phase-step[data-phase="shaping"]');
+    await shaping.scrollIntoViewIfNeeded();
+    // Drain queued scroll events before the hold, which deliberately cancels on scroll.
+    await shaping.evaluate(el => new Promise(resolve => {
+      el.focus({ preventScroll: true });
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }));
+    await page.keyboard.down('Enter');
+    await expect(page.locator('[data-project-phase]')).toHaveAttribute('data-project-phase', 'shaping');
+    await page.keyboard.up('Enter');
+    await expect(question.getByLabel('Reply', { exact: true })).toHaveValue('A reply draft survives a phase change.');
+    await expect(note.getByLabel('Reply', { exact: true })).not.toBeVisible();
+    await question.getByRole('button', { name: 'Post reply', exact: true }).click();
+    await expect(question.locator('.journal-reply')).toBeVisible();
+    await expect(replyCount).toHaveCount(0);
+    await expect(note.getByLabel('Reply', { exact: true })).not.toBeVisible();
+    await page.reload();
+    await expect(question.locator('.journal-reply')).toBeVisible();
+    await openJournalReply(question);
+    await question.getByLabel('Reply', { exact: true }).fill('   ');
+    await question.getByRole('button', { name: 'Post reply', exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('A reply must contain');
+    await expect(question.getByLabel('Reply', { exact: true })).toBeVisible();
+    await page.goto(`/projects/${id}/`);
+    await expect(replyCount).toHaveCount(0);
+    await expect(question.locator('.journal-reply')).toBeVisible();
+    await expect(question.locator('.journal-reply-form')).toHaveCount(0);
+    await expect(note.locator('.journal-body')).toHaveText('Keep the setup flow familiar.');
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(theme => document.documentElement.setAttribute('data-theme', theme), theme);
+      for (const width of [1440, 390, 320]) {
+        await page.setViewportSize({ width, height: 1000 });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        expect((await page.locator('.project-composer').boundingBox()).height).toBeLessThan(230);
+        expect((await note.boundingBox()).height).toBeLessThan(170);
+        await openJournalReply(question);
+        await expect(question.getByLabel('Reply', { exact: true })).toBeVisible();
+        await question.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await expect(question.getByLabel('Reply', { exact: true })).not.toBeVisible();
+        await expect(question.locator('.journal-reply')).toBeVisible();
+        await page.screenshot({ path: testInfo.outputPath(`compact-journal-${theme}-${width}.png`), fullPage: true, animations: 'disabled' });
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await page.getByRole('button', { name: 'DE', exact: true }).click();
+    await expect(replyCount).toHaveCount(0);
+  });
+
+  test('journal reply forms preserve filters and pagination after validation', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const entryId = await mcp.db(`
+p = Project.objects.get(pk=${id})
+u = get_user_model().objects.get(username='demo')
+entries = [ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', kind='question', body=f'Question {i}', phase=p.phase) for i in range(31)]
+ProjectJournalEntry.objects.create(project=p, author=u, author_label='demo', kind='note', body='Not a question', phase=p.phase)
+print(json.dumps(entries[0].id))
+`);
+    await page.goto(`/projects/${id}/?kind=question&page=2`);
+    const entries = page.locator('[data-journal-entry]');
+    const question = page.locator(`#entry-${entryId}`);
+    await expect(entries).toHaveCount(1);
+    await openJournalReply(question);
+    await question.getByLabel('Reply', { exact: true }).fill('   ');
+    await question.getByRole('button', { name: 'Post reply', exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('A reply must contain');
+    await expect(entries).toHaveCount(1);
+    await expect(question.getByLabel('Reply', { exact: true })).toBeVisible();
+    await expect(question.getByLabel('Reply', { exact: true })).toHaveValue('   ');
+    await question.getByLabel('Reply', { exact: true }).fill('Keep this discussion on its filtered page.');
+    await question.getByRole('button', { name: 'Post reply', exact: true }).click();
+    await expect(question.locator('.journal-reply')).toBeVisible();
+    await expect(entries).toHaveCount(1);
+    const params = new URL(page.url()).searchParams;
+    expect(params.get('kind')).toBe('question');
+    expect(params.get('page')).toBe('2');
+    expect(params.get('thread')).toBeNull();
+    await expect(page.getByRole('link', { name: 'Questions', exact: true })).toHaveAttribute('aria-current', 'page');
+    await openJournalReply(question);
+    await question.getByLabel('Reply', { exact: true }).fill('A second reply in the same thread.');
+    await question.getByRole('button', { name: 'Post reply', exact: true }).click();
+    await expect(question.locator('.journal-reply')).toHaveCount(2);
+    await expect(question.locator('.journal-reply-count')).toHaveCount(0);
+    await page.getByRole('button', { name: 'DE', exact: true }).click();
+    await expect(question.locator('.journal-reply-count')).toHaveCount(0);
+    await expect(entries).toHaveCount(1);
+  });
+
+  test('project workspace stays usable on mobile and in both themes', async ({ appPage: page }, testInfo) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    await page.getByLabel('Entry type', { exact: true }).selectOption('decision');
+    await page.getByLabel('Journal entry', { exact: true }).fill('Start with the smallest useful change.\nKeep the existing login so we can focus on the first session.');
+    await page.getByRole('button', { name: 'Post entry', exact: true }).click();
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(theme => document.documentElement.setAttribute('data-theme', theme), theme);
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 1000 });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await page.getByLabel('Journal entry', { exact: true }).fill('A thought from a small screen.');
+        await expect(page.getByRole('button', { name: 'Post entry', exact: true })).toBeVisible();
+        await page.screenshot({ path: testInfo.outputPath(`workspace-${theme}-${width}.png`), fullPage: true, animations: 'disabled' });
+      }
+    }
+    await page.goto('/projects/');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByRole('button', { name: 'Add Project', exact: true }).click();
+    await expect(page.getByLabel('Project name', { exact: true })).toBeVisible();
+  });
+});
+
+test.describe('project detail editing', () => {
+  test('project brief and editor show only description and responsible people', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const fields = await mcp.db(`print(json.dumps([f.name for f in Project._meta.get_fields()]))`);
+    for (const field of ['outcome', 'scope', 'constraints', 'checkpoint', 'checkpoint_date']) expect(fields).not.toContain(field);
+    await page.goto(`/projects/${id}/`);
+    const brief = page.getByRole('region', { name: 'Project overview', exact: true });
+    await expect(brief.locator('h3')).toHaveText(['Description', 'Responsible people']);
+    await page.getByRole('link', { name: 'Project', exact: true }).click();
+    const editor = page.locator('#project-detail-editor');
+    await editor.getByLabel('Description', { exact: true }).fill('A simpler project brief.');
+    await editor.getByRole('button', { name: 'Save project', exact: true }).click();
+    await expect(page.getByRole('status')).toHaveText('Project saved.');
+    await signInAs(page, 'member1');
+    await page.goto(`/projects/${id}/?tab=project`);
+    await expect(brief.locator('h3')).toHaveText(['Description', 'Responsible people']);
+    await expect(brief).toContainText('A simpler project brief.');
+  });
+
+  test('project color picker supports swatches keyboard and validation', async ({ appPage: page }, testInfo) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/?tab=project`);
+    const editor = page.locator('#project-detail-editor');
+    const picker = editor.getByRole('group', { name: 'Color', exact: true });
+    await expect(picker.getByRole('radio')).toHaveCount(10);
+    await expect(editor.locator('select[name="color"]')).toHaveCount(0);
+    const blue = picker.getByRole('radio', { name: 'Blue (#3b82f6)', exact: true });
+    const green = picker.getByRole('radio', { name: 'Green (#10b981)', exact: true });
+    await expect(blue).toBeChecked();
+    await blue.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(green).toBeFocused();
+    await expect(green).toBeChecked();
+    await expect(blue).not.toBeChecked();
+    await expect(picker.locator('input:checked')).toHaveCount(1);
+    await editor.getByLabel('Name', { exact: true }).fill('   ');
+    await editor.getByRole('button', { name: 'Save project', exact: true }).click();
+    await expect(editor.getByRole('alert')).toContainText('This field is required.');
+    await expect(green).toBeChecked();
+    await editor.getByLabel('Name', { exact: true }).fill('API Migration');
+    await editor.getByRole('button', { name: 'Save project', exact: true }).click();
+    await expect(page.getByRole('status')).toHaveText('Project saved.');
+    await expect(green).toBeChecked();
+    await blue.check();
+    await editor.getByRole('link', { name: 'Cancel', exact: true }).click();
+    await page.goto(`/projects/${id}/?tab=project`);
+    await expect(green).toBeChecked();
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(theme => document.documentElement.setAttribute('data-theme', theme), theme);
+      await page.setViewportSize({ width: 320, height: 900 });
+      await picker.scrollIntoViewIfNeeded();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      const targets = await picker.locator('label').evaluateAll(labels => labels.map(label => {
+        const box = label.getBoundingClientRect();
+        return { width: box.width, height: box.height, color: getComputedStyle(label.querySelector('[data-color-chip]')).backgroundColor };
+      }));
+      expect(targets).toHaveLength(10);
+      expect(targets.every(target => target.width >= 44 && target.height >= 44)).toBe(true);
+      expect(targets[1].color).toBe('rgb(16, 185, 129)');
+      await picker.screenshot({ path: testInfo.outputPath(`color-picker-${theme}.png`), animations: 'disabled' });
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.getByRole('button', { name: 'DE', exact: true }).click();
+    await expect(editor.getByRole('group', { name: 'Farbe', exact: true }).getByRole('radio', { name: 'Grün (#10b981)', exact: true })).toBeChecked();
+    await page.goto('/');
+    await expect(page.locator(`#proj-${id} .swatch`)).toHaveCSS('background-color', 'rgb(16, 185, 129)');
+  });
+
+  test('project detail saves name description color and responsible people in place', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    await page.getByRole('navigation', { name: 'Project views', exact: true }).getByRole('link', { name: 'Project', exact: true }).click();
+    const editor = page.locator('#project-detail-editor');
+    await editor.getByLabel('Name', { exact: true }).fill('API v2 rollout');
+    await editor.getByLabel('Description', { exact: true }).fill('Ship v2 safely.\nKeep migration notes here.');
+    await editor.getByRole('group', { name: 'Color', exact: true }).getByRole('radio', { name: 'Green (#10b981)', exact: true }).check();
+    await editor.getByLabel('Alex Chen', { exact: true }).check();
+    await editor.getByLabel('Sam Patel', { exact: true }).check();
+    await editor.getByRole('button', { name: 'Save project', exact: true }).click();
+    await expect(page).toHaveURL(`/projects/${id}/?tab=project`);
+    await expect(page.locator('#project-detail-page h1')).toHaveText('API v2 rollout');
+    await expect(page.getByRole('status')).toHaveText('Project saved.');
+    await page.getByRole('link', { name: 'Workspace', exact: true }).click();
+    await expect(page.locator('#project-detail-page')).toContainText('Ship v2 safely.');
+    const responsible = page.getByRole('region', { name: 'Project overview' });
+    await expect(responsible).toContainText('Alex Chen');
+    await expect(responsible).toContainText('Sam Patel');
+    await page.reload();
+    await page.getByRole('navigation', { name: 'Project views', exact: true }).getByRole('link', { name: 'Project', exact: true }).click();
+    await expect(editor.getByLabel('Name', { exact: true })).toHaveValue('API v2 rollout');
+    await expect(editor.getByRole('group', { name: 'Color', exact: true }).getByRole('radio', { name: 'Green (#10b981)', exact: true })).toBeChecked();
+    await expect(editor.getByLabel('Alex Chen', { exact: true })).toBeChecked();
+    await editor.getByLabel('Alex Chen', { exact: true }).uncheck();
+    await editor.getByLabel('Sam Patel', { exact: true }).uncheck();
+    await editor.getByRole('button', { name: 'Save project', exact: true }).click();
+    await page.getByRole('link', { name: 'Workspace', exact: true }).click();
+    await expect(responsible).toContainText('Nobody assigned');
+    await page.goto('/');
+    await expect(page.locator(`#proj-${id} .name`)).toHaveText('API v2 rollout');
+  });
+
+  test('project detail validates required names and supports cancelling edits', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${id}/`);
+    await page.getByRole('navigation', { name: 'Project views', exact: true }).getByRole('link', { name: 'Project', exact: true }).click();
+    const editor = page.locator('#project-detail-editor');
+    await editor.getByLabel('Name', { exact: true }).fill('   ');
+    await editor.getByLabel('Description', { exact: true }).fill('Do not commit this.');
+    await editor.getByRole('button', { name: 'Save project', exact: true }).click();
+    await expect(editor.getByRole('alert')).toContainText('This field is required.');
+    await expect(editor.getByLabel('Description', { exact: true })).toHaveValue('Do not commit this.');
+    await expect(page.locator('#project-detail-page h1')).toHaveText('API Migration');
+    await page.goto(`/projects/${id}/`);
+    await page.getByRole('navigation', { name: 'Project views', exact: true }).getByRole('link', { name: 'Project', exact: true }).click();
+    await editor.getByLabel('Name', { exact: true }).fill('Discard project change');
+    await editor.getByRole('link', { name: 'Cancel', exact: true }).click();
+    await expect(editor).toHaveCount(0);
+    await page.getByRole('navigation', { name: 'Project views', exact: true }).getByRole('link', { name: 'Project', exact: true }).click();
+    await expect(editor.getByLabel('Name', { exact: true })).toHaveValue('API Migration');
+  });
+
+  test('project responsible members can edit project details and unassigned-to-them tasks', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const taskId = await page.locator('.bar', { hasText: 'Cutover and deprecation' }).getAttribute('data-task-id');
+    await page.goto(`/projects/${projectId}/`);
+    await page.getByRole('navigation', { name: 'Project views', exact: true }).getByRole('link', { name: 'Project', exact: true }).click();
+    await page.locator('#project-detail-editor').getByLabel('Alex Chen', { exact: true }).check();
+    await page.getByRole('button', { name: 'Save project', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.fill('input[name=username]', 'member1');
+    await page.fill('input[name=password]', 'member1');
+    await page.click('button[type=submit]');
+    await page.waitForURL('/');
+    await page.goto(`/projects/${projectId}/`);
+    await page.getByRole('navigation', { name: 'Project views', exact: true }).getByRole('link', { name: 'Project', exact: true }).click();
+    await page.locator('#project-detail-editor').getByLabel('Description', { exact: true }).fill('Managed by Alex.');
+    await page.getByRole('button', { name: 'Save project', exact: true }).click();
+    await expect(page.locator('#project-detail-page')).toContainText('Managed by Alex.');
+    await page.goto(`/tasks/${taskId}/`);
+    await page.getByText('Edit task', { exact: true }).click();
+    await page.locator('#task-detail-editor').getByLabel('Title', { exact: true }).fill('Cutover managed by Alex');
+    await page.getByRole('button', { name: 'Save task', exact: true }).click();
+    await expect(page.locator('#task-detail-page h1')).toHaveText('Cutover managed by Alex');
+  });
+});
+
+
+test.describe('task detail', () => {
+  test('task detail opens from the hover-only sidebar maximize link', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const start = await bar.getAttribute('data-start');
+    const end = await bar.getAttribute('data-end');
+    await bar.click();
+    const sidebar = page.locator('#task-popover');
+    await expect(sidebar).toBeVisible();
+    const link = sidebar.getByRole('link', { name: 'Open task details' });
+    await page.mouse.move(700, 20);
+    await expect(link).toHaveCSS('opacity', '0');
+    await sidebar.hover();
+    await expect(link).toHaveCSS('opacity', '1');
+    await link.focus();
+    await page.mouse.move(700, 20);
+    await expect(link).toHaveCSS('opacity', '1');
+    await link.press('Enter');
+    await expect(page).toHaveURL(/\/tasks\/\d+\/$/);
+    const detail = page.locator('#task-detail-page');
+    await expect(detail.getByRole('heading', { name: 'Migrate /users endpoints', exact: true })).toBeVisible();
+    await expect(detail.locator('[data-status]')).toHaveAttribute('data-status', 'in-progress');
+    await expect(detail.locator('[data-task-start]')).toHaveAttribute('datetime', start);
+    await expect(detail.locator('[data-task-end]')).toHaveAttribute('datetime', end);
+    await expect(detail).toContainText('Alex Chen');
+    await expect(detail).toContainText('Sam Patel');
+    await expect(detail).toContainText('No milestone');
+    await expect(detail.getByRole('link', { name: 'Spike on auth changes', exact: true })).toBeVisible();
+    await expect(detail.getByRole('link', { name: 'Cutover and deprecation', exact: true })).toBeVisible();
+    await page.reload();
+    await expect(detail.getByRole('heading', { name: 'Migrate /users endpoints', exact: true })).toBeVisible();
+  });
+
+  test('task detail links from project tasks show linked milestones and related tasks', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    await page.goto(`/projects/${projectId}/?tab=plan`);
+    await page.getByRole('link', { name: 'Cutover and deprecation', exact: true }).click();
+    const detail = page.locator('#task-detail-page');
+    await expect(detail.getByRole('heading', { name: 'Cutover and deprecation', exact: true })).toBeVisible();
+    await expect(detail.locator('[data-status]')).toHaveAttribute('data-status', 'planned');
+    await expect(detail).toContainText('v2 API beta');
+    await expect(detail).toContainText('v2 API beta readiness checkpoint.');
+    await detail.getByRole('link', { name: 'Migrate /users endpoints', exact: true }).click();
+    await detail.getByRole('link', { name: 'Spike on auth changes', exact: true }).click();
+    await expect(detail.locator('[data-status]')).toHaveAttribute('data-status', 'done');
+    // Cross-project dependencies stay navigable within the same workspace.
+    await detail.getByRole('link', { name: 'Tutorial flow v2', exact: true }).click();
+    await expect(detail.getByRole('heading', { name: 'Tutorial flow v2', exact: true })).toBeVisible();
+    await detail.getByRole('link', { name: 'Back to project', exact: true }).click();
+    await expect(page.locator('#project-detail-page h1')).toHaveText('Onboarding revamp');
+  });
+
+  test('task detail hover links work from project and resource timeline lists', async ({ appPage: page }) => {
+    const row = page.locator('.left-cell.task', { hasText: 'Migrate /users endpoints' });
+    const id = await row.getAttribute('data-task-id');
+    const link = row.getByRole('link', { name: 'Open task details' });
+    await page.mouse.move(700, 20);
+    await expect(link).toHaveCSS('opacity', '0');
+    await row.hover();
+    await expect(link).toHaveCSS('opacity', '1');
+    await link.click();
+    await expect(page).toHaveURL(`/tasks/${id}/`);
+    await page.goto('/resources/');
+    const resourceRow = page.locator(`.left-cell.task[data-task-id="${id}"]`).first();
+    await resourceRow.hover();
+    await resourceRow.getByRole('link', { name: 'Open task details' }).click();
+    await expect(page).toHaveURL(`/tasks/${id}/`);
+  });
+
+  test('task detail shows saved descriptions safely and fits mobile screens', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const id = await bar.getAttribute('data-task-id');
+    const description = 'Check permissions before cutover.\n<img src=x onerror=alert(1)>';
+    await bar.click();
+    await page.locator('#task-description').fill(description);
+    await page.locator('#task-popover button[type=submit]').click();
+    await expect(page.locator('#task-popover')).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/tasks/${id}/`);
+    await expect(page.locator('#task-detail-description')).toHaveText(description);
+    await expect(page.locator('#task-detail-description img')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
+  test('task detail is available to workspace members and translated in German', async ({ appPage: page }) => {
+    const id = await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).getAttribute('data-task-id');
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.fill('input[name=username]', 'member1');
+    await page.fill('input[name=password]', 'member1');
+    await page.click('button[type=submit]');
+    await page.waitForURL('/');
+    await page.goto(`/tasks/${id}/`);
+    await expect(page.locator('#task-detail-page h1')).toHaveText('Migrate /users endpoints');
+    await page.getByRole('button', { name: 'DE', exact: true }).click();
+    const detail = page.locator('#task-detail-page');
+    await expect(detail.getByRole('heading', { name: 'Beschreibung', exact: true })).toBeVisible();
+    await expect(detail.locator('[data-status]')).toHaveText('In Bearbeitung');
+    await expect(detail).toContainText('Dauer');
+    await expect(detail).toContainText('12 Tage');
+    await expect(detail.getByRole('link', { name: 'Zurück zum Projekt', exact: true })).toBeVisible();
+    await expect(detail.getByRole('heading', { name: 'Hängt ab von', exact: true })).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByText('Aufgabe bearbeiten', { exact: true }).click();
+    await page.locator('#task-detail-editor').getByLabel('Titel', { exact: true }).fill('Von Alex aktualisiert');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await page.getByRole('button', { name: 'Aufgabe speichern', exact: true }).click();
+    await expect(page.getByRole('status')).toHaveText('Aufgabe gespeichert.');
+    await expect(detail.locator('h1')).toHaveText('Von Alex aktualisiert');
+  });
+
+  test('task detail handles unassigned tasks and enforces workspace and login boundaries', async ({ appPage: page, browser }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const start = await page.locator('.bar').first().getAttribute('data-start');
+    const end = await page.locator('.bar').first().getAttribute('data-end');
+    expect(await postForm(page, '/tasks/create/', { project_id: projectId, start, end, title: 'Unassigned detail task' })).toBe(200);
+    await page.reload();
+    const id = await page.locator('.left-cell.task', { hasText: 'Unassigned detail task' }).getAttribute('data-task-id');
+    await page.goto(`/tasks/${id}/`);
+    const detail = page.locator('#task-detail-page');
+    await expect(detail).toContainText('Nobody assigned');
+    await expect(detail).toContainText('No description yet.');
+    await expect(detail).toContainText('No milestone');
+    await expect(detail).toContainText('No dependencies.');
+    const anonymous = await browser.newContext();
+    try {
+      const response = await anonymous.request.get(new URL(`/tasks/${id}/`, page.url()).href, { maxRedirects: 0 });
+      expect(response.status()).toBe(302);
+      expect(response.headers().location).toContain('/accounts/login/');
+    } finally {
+      await anonymous.close();
+    }
+    expect((await page.goto('/tasks/999999/')).status()).toBe(404);
+    await page.goto('/');
+    await postForm(page, '/workspaces/', { name: 'Task detail other workspace' });
+    expect((await page.goto(`/tasks/${id}/`)).status()).toBe(404);
+  });
+});
+
+
+// =============================================================================
+// Task popover
+// =============================================================================
+test.describe('task popover', () => {
+  // The slide-in is a 180ms CSS transform transition; wait for it to settle
+  // before measuring boundingBox(). At rest the drawer's right edge sits
+  // exactly on the viewport right edge (transform: translateX(0)).
+  async function waitForDrawerOpen(page) {
+    await page.waitForFunction(() => {
+      const el = document.getElementById('drawer');
+      return el && getComputedStyle(el).transform === 'matrix(1, 0, 0, 1, 0, 0)';
+    });
+  }
+
+  test('clicking a task in the left list centers its timeframe and opens the editor', async ({ appPage: page }) => {
+    await page.goto('/?zoom=day');
+
+    const task = page.locator('.left-cell.task', { hasText: 'Migrate /users endpoints' });
+    const taskId = await task.getAttribute('data-task-id');
+    const expectedScrollLeft = await page.evaluate((id) => {
+      const sc = document.getElementById('grid-scroll');
+      const bar = document.getElementById(`bar-${id}`);
+      const leftW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--left-w')) || 240;
+      const x = parseFloat(bar.style.left);
+      const width = parseFloat(bar.style.width);
+      const target = x + width / 2 - (sc.clientWidth - leftW) / 2;
+      const expected = Math.max(0, Math.min(sc.scrollWidth - sc.clientWidth, target));
+      sc.scrollLeft = expected < (sc.scrollWidth - sc.clientWidth) / 2
+        ? sc.scrollWidth - sc.clientWidth
+        : 0;
+      return Math.round(expected);
+    }, taskId);
+
+    await task.click();
+
+    await expect(page.locator('#task-popover input[name=title]')).toHaveValue('Migrate /users endpoints');
+    await expect.poll(() => page.locator('#grid-scroll').evaluate(el => el.scrollLeft)).toBeCloseTo(expectedScrollLeft, 0);
+  });
+
+  test('clicking a bar slides the drawer in flush against the right edge', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    await bar.click();
+    await page.waitForSelector('#task-popover');
+    await waitForDrawerOpen(page);
+    const drawer = await page.locator('#drawer').boundingBox();
+    const viewport = page.viewportSize();
+    expect(Math.abs(drawer.x + drawer.width - viewport.width)).toBeLessThan(2);
+  });
+
+  test('clicking a project header slides the drawer in flush against the right edge', async ({ appPage: page }) => {
+    const header = page.locator('.left-cell.proj', { hasText: 'API Migration' });
+    await header.click();
+    await page.waitForSelector('#project-popover');
+    await waitForDrawerOpen(page);
+    const drawer = await page.locator('#drawer').boundingBox();
+    const viewport = page.viewportSize();
+    expect(Math.abs(drawer.x + drawer.width - viewport.width)).toBeLessThan(2);
+  });
+
+  test('clicking a bar opens the popover without a manual status field', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    await bar.click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+    await expect(page.locator('#task-popover input[name=title]')).toHaveValue(/Migrate/);
+    await expect(page.locator('#task-popover input[name=start]')).toBeVisible();
+    await expect(page.locator('#task-popover input[name=end]')).toBeVisible();
+    await expect(page.locator('#task-popover select[name=status]')).toHaveCount(0);
+    await expect(page.locator('#task-popover select[name=project_id]')).toBeVisible();
+  });
+
+  test('task popover fields use DaisyUI field components', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    await bar.click();
+    await expect(page.locator('#task-popover fieldset.fieldset')).toHaveCount(8);
+    await expect(page.locator('#task-popover label.label').first()).toHaveText('Title');
+    await expect(page.locator('#task-popover input[name=title]')).toHaveClass(/\binput\b/);
+    await expect(page.locator('#task-popover textarea[name=description]')).toHaveClass(/\btextarea\b/);
+    await expect(page.locator('#task-popover input[name=has_milestone]')).toHaveCount(0);
+    await expect(page.locator('#task-popover input[name=milestone_title]')).toHaveCount(0);
+    await expect(page.locator('#task-popover select[name=milestone_id]')).toHaveClass(/\bselect\b/);
+    await expect(page.locator('#task-popover select[name=project_id]')).toHaveClass(/\bselect\b/);
+  });
+
+  test('task assignees are shown as removable pills', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    await bar.click();
+    const assignees = page.locator('#task-assignees');
+    const pills = page.locator('#task-assignee-pills .task-assignee-pill:visible');
+    await expect(assignees).toBeVisible();
+    await expect(pills).toHaveCount(2);
+    await expect(pills).toContainText(['Alex Chen', 'Sam Patel']);
+
+    const removeSam = page.getByRole('button', { name: 'Remove Sam Patel' });
+    await expect(removeSam.locator('svg')).toHaveCount(1);
+    await removeSam.click();
+    await expect(pills).toHaveCount(1);
+
+    const samValue = await assignees.locator('option', { hasText: 'Sam Patel' }).getAttribute('value');
+    await assignees.selectOption(samValue);
+    await expect(pills).toHaveCount(2);
+  });
+
+  test('the popover surfaces predecessors and successors', async ({ appPage: page }) => {
+    // Migrate /users → predecessor t1 ("Spike on auth"), successor t3 ("Cutover")
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    await bar.click();
+    await expect(page.locator('#task-popover .deps-list')).toContainText('Spike on auth changes');
+    await expect(page.locator('#task-popover .deps-list')).toContainText('Cutover');
+    await expect(page.locator('#task-popover .dep-row')).toHaveCount(2);
+  });
+
+  test('saving the title via the popover updates the bar', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    await bar.click();
+    await page.fill('#task-popover input[name=title]', 'Migrate users (renamed)');
+    await page.click('#task-popover button[type=submit]');
+    // The popover slot empties on save, and the chart re-renders with the new title.
+    await expect(page.locator('#task-popover')).toHaveCount(0);
+    await expect(page.locator('.bar', { hasText: 'Migrate users (renamed)' })).toBeVisible();
+  });
+
+  test('the description textarea fills the popover width and uses readable text size', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    await bar.click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+    const titleW = await page.locator('#task-popover input[name=title]')
+      .evaluate(el => el.getBoundingClientRect().width);
+    const desc = page.locator('#task-popover textarea[name=description]');
+    const descW = await desc.evaluate(el => el.getBoundingClientRect().width);
+    expect(Math.abs(descW - titleW)).toBeLessThan(2);
+    await expect(desc).toHaveCSS('font-size', '16px');
+  });
+
+  test('a task description can be saved and is restored when the popover reopens', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    await bar.click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+    await page.fill('#task-popover textarea[name=description]', 'Notes about the migration');
+    await page.click('#task-popover button[type=submit]');
+    await expect(page.locator('#task-popover')).toHaveCount(0);
+
+    await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).click();
+    await expect(page.locator('#task-popover textarea[name=description]'))
+      .toHaveValue('Notes about the migration');
+  });
+
+  test('clicking the × on a dep row removes that dependency', async ({ appPage: page }) => {
+    await expect(page.locator('#arrows .hit')).toHaveCount(6);
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    await bar.click();
+    await expect(page.locator('#task-popover .dep-row')).toHaveCount(2);
+    await page.locator('#task-popover .dep-row .dep-remove').first().click();
+    // Chart re-renders (arrow count drops by 1) AND the open popover's
+    // deps-list re-renders so the removed row is gone — otherwise the
+    // ghost button sticks around in the drawer.
+    await expect(page.locator('#arrows .hit')).toHaveCount(5);
+    await expect(page.locator('#task-popover .dep-row')).toHaveCount(1);
+  });
+});
+
+// =============================================================================
+// Drag UX (live client preview + server commit)
+// =============================================================================
+test.describe('drag interactions', () => {
+  test('dragging a bar later moves it (and cascades)', async ({ appPage: page }) => {
+    const target = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const successor = page.locator('.bar', { hasText: 'Cutover' });
+
+    const before = {
+      targetLeft: parseFloat(await target.evaluate(el => el.style.left)),
+      succLeft: parseFloat(await successor.evaluate(el => el.style.left)),
+      targetStart: await target.evaluate(el => el.dataset.start),
+    };
+
+    const box = await target.boundingBox();
+    // Move far enough to snap to a later day at the default day density.
+    await page.mouse.move(box.x + 30, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 90, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+
+    // Wait for the *server* commit: data-start changes only when the SSE
+    // patch lands. (style.left moves locally during the drag, so it's not a
+    // safe signal.)
+    await page.waitForFunction(
+      ([oldStart]) => {
+        const el = [...document.querySelectorAll('.bar')]
+          .find(b => b.textContent.includes('Migrate /users endpoints'));
+        return el && el.dataset.start !== oldStart;
+      },
+      [before.targetStart],
+      { timeout: 5000 }
+    );
+
+    const after = {
+      targetLeft: parseFloat(await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).evaluate(el => el.style.left)),
+      succLeft: parseFloat(await page.locator('.bar', { hasText: 'Cutover' }).evaluate(el => el.style.left)),
+    };
+    expect(after.targetLeft).toBeGreaterThan(before.targetLeft);
+    const dT = after.targetLeft - before.targetLeft;
+    const dS = after.succLeft - before.succLeft;
+    expect(dS).toBeCloseTo(dT, 0);  // slack preserved → same delta
+  });
+
+  test('dragging the right edge of a bar resizes the end (start fixed)', async ({ appPage: page }) => {
+    const target = page.locator('.bar', { hasText: 'Cutover' });
+    const before = {
+      left: parseFloat(await target.evaluate(el => el.style.left)),
+      width: parseFloat(await target.evaluate(el => el.style.width)),
+      end: await target.evaluate(el => el.dataset.end),
+    };
+    await target.scrollIntoViewIfNeeded();
+    const box = await target.boundingBox();
+    const ppd = parseFloat(await page.locator('#grid-scroll').evaluate(el => el.dataset.pxPerDay));
+    // Right-edge handle sits at right:0 width:6 — aim 3px from the right edge.
+    await page.mouse.move(box.x + box.width - 3, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 3 + ppd, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    // Wait for the SSE re-render: data-end changes only after server commit.
+    await page.waitForFunction(
+      ([oldEnd]) => {
+        const el = [...document.querySelectorAll('.bar')]
+          .find(b => b.textContent.includes('Cutover'));
+        return el && el.dataset.end !== oldEnd;
+      },
+      [before.end],
+      { timeout: 5000 }
+    );
+    const after = {
+      left: parseFloat(await page.locator('.bar', { hasText: 'Cutover' }).evaluate(el => el.style.left)),
+      width: parseFloat(await page.locator('.bar', { hasText: 'Cutover' }).evaluate(el => el.style.width)),
+    };
+    expect(after.left).toBeCloseTo(before.left, 0);
+    expect(after.width).toBeGreaterThan(before.width);
+  });
+
+  test('dragging the left edge of a bar moves start (end fixed)', async ({ appPage: page }) => {
+    const target = page.locator('.bar', { hasText: 'Cutover' });
+    const before = {
+      left: parseFloat(await target.evaluate(el => el.style.left)),
+      width: parseFloat(await target.evaluate(el => el.style.width)),
+      start: await target.evaluate(el => el.dataset.start),
+    };
+    await target.scrollIntoViewIfNeeded();
+    const box = await target.boundingBox();
+    const ppd = parseFloat(await page.locator('#grid-scroll').evaluate(el => el.dataset.pxPerDay));
+    // Left-edge handle sits at left:0 width:6 — aim 3px in from the left.
+    await page.mouse.move(box.x + 3, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 3 + ppd, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForFunction(
+      ([oldStart]) => {
+        const el = [...document.querySelectorAll('.bar')]
+          .find(b => b.textContent.includes('Cutover'));
+        return el && el.dataset.start !== oldStart;
+      },
+      [before.start],
+      { timeout: 5000 }
+    );
+    const after = {
+      left: parseFloat(await page.locator('.bar', { hasText: 'Cutover' }).evaluate(el => el.style.left)),
+      width: parseFloat(await page.locator('.bar', { hasText: 'Cutover' }).evaluate(el => el.style.width)),
+    };
+    expect(after.left).toBeGreaterThan(before.left);
+    expect(after.left + after.width).toBeCloseTo(before.left + before.width, 0);
+  });
+
+  test('the dep-handle stays interactive while the mouse traverses the bar→handle boundary', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'A/B test setup' });
+    await bar.scrollIntoViewIfNeeded();
+    const box = await bar.boundingBox();
+    // Start inside the bar to engage :hover, then move out across the boundary
+    // toward the dep-handle in many small steps (i.e. real human motion).
+    await page.mouse.move(box.x + box.width - 10, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width + 6, box.y + box.height / 2, { steps: 16 });
+    const pe = await bar.locator('.dep-handle').evaluate(
+      el => getComputedStyle(el).pointerEvents
+    );
+    expect(pe).toBe('auto');
+  });
+
+  test('dragging the dep-handle shows a live drag line and clears on release', async ({ appPage: page }) => {
+    const from = page.locator('.bar', { hasText: 'A/B test setup' });
+    await from.scrollIntoViewIfNeeded();
+    await from.hover();
+    const fromBox = await from.boundingBox();
+    await page.mouse.move(fromBox.x + fromBox.width + 6, fromBox.y + fromBox.height / 2);
+    await page.mouse.down();
+    // Mid-drag — the visual line should be present.
+    await page.mouse.move(fromBox.x + fromBox.width + 120, fromBox.y + fromBox.height / 2 + 60, { steps: 4 });
+    expect(await page.locator('#dep-drag').count()).toBeGreaterThan(0);
+    await page.mouse.up();
+    // After release, the temporary line is cleared.
+    expect(await page.locator('#dep-drag').count()).toBe(0);
+  });
+
+  test('the dep-drag preview is an orthogonal arrow with an arrowhead (matches committed)', async ({ appPage: page }) => {
+    const from = page.locator('.bar', { hasText: 'A/B test setup' });
+    await from.scrollIntoViewIfNeeded();
+    await from.hover();
+    const fromBox = await from.boundingBox();
+    await page.mouse.move(fromBox.x + fromBox.width + 6, fromBox.y + fromBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(fromBox.x + fromBox.width + 200, fromBox.y + fromBox.height / 2 + 100, { steps: 6 });
+    const previewPath = page.locator('#dep-drag path[marker-end]');
+    await expect(previewPath).toHaveCount(1);
+    const d = await previewPath.getAttribute('d');
+    // Orthogonal route: forward-flow case is M + 3 Ls, route-around case is M + 5 Ls.
+    expect((d.match(/ L /g) || []).length).toBeGreaterThanOrEqual(3);
+    await page.mouse.up();
+  });
+
+  test('dropping the dep-handle outside any bar surfaces a hint', async ({ appPage: page }) => {
+    const from = page.locator('.bar', { hasText: 'A/B test setup' });
+    const before = await page.locator('#arrows .hit').count();
+    await from.scrollIntoViewIfNeeded();
+    await from.hover();
+    const fromBox = await from.boundingBox();
+    await page.mouse.move(fromBox.x + fromBox.width + 6, fromBox.y + fromBox.height / 2);
+    await page.mouse.down();
+    // Drop in empty space well below the last row.
+    await page.mouse.move(fromBox.x + fromBox.width + 200, fromBox.y + 400, { steps: 6 });
+    await page.mouse.up();
+    // No new dep created
+    expect(await page.locator('#arrows .hit').count()).toBe(before);
+    // A hint toast appears
+    await expect(page.locator('#toast-slot .toast')).toBeVisible();
+    await expect(page.locator('#toast-slot .toast')).toContainText(/task|dependency|drop/i);
+  });
+
+  test('creating a dependency does not reset the chart scroll position', async ({ appPage: page }) => {
+    // Let the initial automatic scroll-to-today settle, then scroll the chart
+    // horizontally to a known offset.
+    await page.waitForTimeout(100);
+    await page.evaluate(() => {
+      document.getElementById('grid-scroll').scrollLeft = 240;
+    });
+    const before = await page.evaluate(() =>
+      document.getElementById('grid-scroll').scrollLeft
+    );
+    expect(before).toBe(240);
+
+    // Create a dep with endpoints brought into view explicitly. At day density
+    // the chart is much wider, so seeded objects are often off-screen.
+    const from = page.locator('.bar', { hasText: 'Tutorial flow v2' });
+    const to = page.locator('.bar', { hasText: 'Audit IAM policies' });
+    await from.scrollIntoViewIfNeeded();
+    await to.scrollIntoViewIfNeeded();
+    const committedScroll = await page.evaluate(() =>
+      document.getElementById('grid-scroll').scrollLeft
+    );
+    await from.hover();
+    const fromBox = await from.boundingBox();
+    const toBox = await to.boundingBox();
+    await page.mouse.move(fromBox.x + fromBox.width + 6, fromBox.y + fromBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(toBox.x + toBox.width / 2, toBox.y + toBox.height / 2, { steps: 12 });
+    await page.mouse.up();
+    // Wait for the chart re-render to land.
+    await expect(page.locator('#arrows .hit')).toHaveCount(7);
+
+    const after = await page.evaluate(() =>
+      document.getElementById('grid-scroll').scrollLeft
+    );
+    expect(after).toBe(committedScroll);
+  });
+
+  test('dragging from a bar dep-handle to another bar creates a dependency', async ({ appPage: page }) => {
+    await expect(page.locator('#arrows .hit')).toHaveCount(6);
+    // Use two tasks that aren't already linked.
+    const from = page.locator('.bar', { hasText: 'A/B test setup' });
+    const to = page.locator('.bar', { hasText: 'Audit IAM policies' });
+    await from.scrollIntoViewIfNeeded();
+    await to.scrollIntoViewIfNeeded();
+    await from.hover();
+    const fromBox = await from.boundingBox();
+    const toBox = await to.boundingBox();
+    // Dep-handle now sits ~6 px past the bar's right edge.
+    await page.mouse.move(fromBox.x + fromBox.width + 6, fromBox.y + fromBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(toBox.x + toBox.width / 2, toBox.y + toBox.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await expect(page.locator('#arrows .hit')).toHaveCount(7);
+  });
+
+  test('a back-edge dependency is rejected with a toast', async ({ appPage: page }) => {
+    // Demo has t1 → t2; attempting t2 → t1 would form a cycle.
+    const from = page.locator('.bar', { hasText: 'Migrate /users endpoints' });  // t2
+    const to = page.locator('.bar', { hasText: 'Spike on auth changes' });        // t1
+    await from.scrollIntoViewIfNeeded();
+    await to.scrollIntoViewIfNeeded();
+    await from.hover();
+    const fromBox = await from.boundingBox();
+    const toBox = await to.boundingBox();
+    await page.mouse.move(fromBox.x + fromBox.width + 6, fromBox.y + fromBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(toBox.x + toBox.width / 2, toBox.y + toBox.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await expect(page.locator('#toast-slot .toast')).toBeVisible();
+    await expect(page.locator('#toast-slot .toast')).toContainText(/cycle/i);
+    await expect(page.locator('#arrows .hit')).toHaveCount(6);
+  });
+});
+
+// =============================================================================
+// Multi-select bulk move
+// =============================================================================
+test.describe('multi-select', () => {
+  test('dragging a bar updates its dependency arrows live during the drag', async ({ appPage: page }) => {
+    // t2 ("Migrate /users endpoints") sits between two deps: t1→t2 and t2→t3.
+    // Dragging it should move both arrow endpoints in real time, before the
+    // SSE patch comes back.
+    const before = await page.locator('#arrows .hit')
+      .evaluateAll(els => els.map(e => e.getAttribute('d')));
+
+    const target = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const box = await target.boundingBox();
+    await page.mouse.move(box.x + 30, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 90, box.y + box.height / 2, { steps: 8 });
+
+    // Mid-drag (no mouseup yet) — at least one arrow's d should differ already.
+    const mid = await page.locator('#arrows .hit')
+      .evaluateAll(els => els.map(e => e.getAttribute('d')));
+    await page.mouse.up();
+
+    const changed = mid.filter((d, i) => d !== before[i]).length;
+    expect(changed).toBeGreaterThan(0);
+  });
+
+  test('shift-clicking a bar toggles a selected outline (no popover)', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'A/B test setup' });
+    await bar.click({ modifiers: ['Shift'] });
+    await expect(bar).toHaveClass(/\bselected\b/);
+    // Shift-click should NOT open the popover.
+    await expect(page.locator('#task-popover')).toHaveCount(0);
+
+    // Shift-click again to deselect.
+    await page.locator('.bar', { hasText: 'A/B test setup' }).click({ modifiers: ['Shift'] });
+    await expect(page.locator('.bar', { hasText: 'A/B test setup' }))
+      .not.toHaveClass(/\bselected\b/);
+  });
+
+  test('Escape clears the selection', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'A/B test setup' });
+    await bar.click({ modifiers: ['Shift'] });
+    await expect(bar).toHaveClass(/\bselected\b/);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.bar.selected')).toHaveCount(0);
+  });
+
+  test('dragging any selected bar moves the whole selection by the same delta', async ({ appPage: page }) => {
+    // t6 ("A/B test setup") and t8 ("Terraform module rewrites") are both
+    // leaves — moving them forward triggers no auto-cascade, so the post-
+    // commit deltas are clean to compare.
+    const sel1 = '.bar';
+    const t6 = page.locator(sel1, { hasText: 'A/B test setup' });
+    const t8 = page.locator(sel1, { hasText: 'Terraform module rewrites' });
+    const before6 = parseFloat(await t6.evaluate(el => el.style.left));
+    const before8 = parseFloat(await t8.evaluate(el => el.style.left));
+    const oldStart6 = await t6.evaluate(el => el.dataset.start);
+    const ppd = parseFloat(await page.locator('#grid-scroll').evaluate(el => el.dataset.pxPerDay));
+
+    await t6.scrollIntoViewIfNeeded();
+    await t6.click({ modifiers: ['Shift'] });
+    await t8.scrollIntoViewIfNeeded();
+    await t8.click({ modifiers: ['Shift'] });
+    await expect(page.locator('.bar.selected')).toHaveCount(2);
+
+    // Drag t6 right far enough to snap to a later day.
+    await t6.scrollIntoViewIfNeeded();
+    const box = await t6.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + ppd * 2, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+
+    // Wait for the SSE patch — t6's data-start changes only after commit.
+    await page.waitForFunction(
+      ([oldStart]) => {
+        const el = [...document.querySelectorAll('.bar')]
+          .find(b => b.textContent.includes('A/B test setup'));
+        return el && el.dataset.start !== oldStart;
+      },
+      [oldStart6],
+      { timeout: 5000 }
+    );
+
+    const after6 = parseFloat(await page.locator('.bar', { hasText: 'A/B test setup' }).evaluate(el => el.style.left));
+    const after8 = parseFloat(await page.locator('.bar', { hasText: 'Terraform module rewrites' }).evaluate(el => el.style.left));
+    const d6 = after6 - before6;
+    const d8 = after8 - before8;
+    expect(d6).toBeGreaterThan(0);
+    expect(d8).toBeCloseTo(d6, 0);  // same delta within rounding
+  });
+
+  test('dragging a non-selected bar does not move the selected ones', async ({ appPage: page }) => {
+    // Selection persists across drags of unrelated bars.
+    const t6 = page.locator('.bar', { hasText: 'A/B test setup' });
+    await t6.scrollIntoViewIfNeeded();
+    await t6.click({ modifiers: ['Shift'] });
+
+    const other = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const beforeOther = parseFloat(await other.evaluate(el => el.style.left));
+    const before6 = parseFloat(await t6.evaluate(el => el.style.left));
+    const oldStartOther = await other.evaluate(el => el.dataset.start);
+    const ppd = parseFloat(await page.locator('#grid-scroll').evaluate(el => el.dataset.pxPerDay));
+
+    // Drag another, non-selected bar — the selected bar should stay put.
+    await other.evaluate(el => {
+      document.getElementById('grid-scroll').scrollLeft = Math.max(0, parseFloat(el.style.left) - 80);
+    });
+    await other.scrollIntoViewIfNeeded();
+    const box = await other.boundingBox();
+    await page.mouse.move(box.x + 30, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 30 + ppd * 2, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForFunction(
+      ([oldStart]) => {
+        const el = [...document.querySelectorAll('.bar')]
+          .find(b => b.textContent.includes('Migrate /users endpoints'));
+        return el && el.dataset.start !== oldStart;
+      },
+      [oldStartOther],
+      { timeout: 5000 }
+    );
+
+    const afterOther = parseFloat(await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).evaluate(el => el.style.left));
+    const after6 = parseFloat(await page.locator('.bar', { hasText: 'A/B test setup' }).evaluate(el => el.style.left));
+    expect(afterOther).toBeGreaterThan(beforeOther);
+    expect(after6).toBe(before6);  // t6 did not move
+    // Debug: how many times did the mutation observer fire, and is the set still populated?
+    // Selection survived the re-render.
+    await expect(page.locator('.bar', { hasText: 'A/B test setup' }))
+      .toHaveClass(/\bselected\b/);
+  });
+});
+
+// =============================================================================
+// Project / people management
+// =============================================================================
+test.describe('project & people management', () => {
+  test('milestone creation sidebar lists proposed task connections', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const taskId = await bar.getAttribute('data-task-id');
+    const taskEnd = await bar.getAttribute('data-end');
+    const project = page.locator('.project-group').filter({ has: bar });
+    const projectRow = project.locator('.chart-row.proj');
+    const projectRowBox = await projectRow.boundingBox();
+    const barBox = await bar.boundingBox();
+
+    await project.getByRole('button', { name: 'Add milestone' }).click();
+    await page.mouse.click(barBox.x + barBox.width, projectRowBox.y + projectRowBox.height / 2);
+
+    await expect(page.locator('#milestone-task-link-dialog')).toHaveCount(0);
+    const editor = page.locator('#milestone-popover');
+    await expect(editor).toBeVisible();
+    const proposals = editor.locator('#milestone-task-proposals');
+    const proposal = proposals.locator(`[data-task-id="${taskId}"]`);
+    await expect(proposal).toContainText('Migrate /users endpoints');
+    const connect = proposal.locator('button');
+    await expect(connect).toHaveText('Connect');
+    await expect(connect).toHaveAttribute('aria-pressed', 'false');
+    await connect.click();
+    await expect(connect).toHaveAttribute('aria-pressed', 'true');
+    await expect(connect).toHaveText('Connected');
+    await expect(editor.locator('input[name=task_id]')).toHaveValue(taskId);
+    await editor.locator('input[name=title]').fill('Users migration complete');
+    await editor.locator('textarea[name=description]').fill('All user endpoints have moved to the new API.');
+    await editor.locator('button[type=submit]').click();
+
+    await expect(page.locator(`.milestone[data-task-id="${taskId}"]`)).toHaveAttribute('data-date', taskEnd);
+
+    const beforeEnd = await bar.getAttribute('data-end');
+    const box = await bar.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+
+    await expect(bar).not.toHaveAttribute('data-end', beforeEnd);
+    await expect(page.locator(`.milestone[data-task-id="${taskId}"]`))
+      .toHaveAttribute('data-date', await bar.getAttribute('data-end'));
+  });
+
+  test('connecting a proposed task from an existing milestone saves immediately', async ({ appPage: page }) => {
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const taskId = await bar.getAttribute('data-task-id');
+    const project = page.locator('.project-group').filter({ has: bar });
+    const projectRowBox = await project.locator('.chart-row.proj').boundingBox();
+    const barBox = await bar.boundingBox();
+
+    await project.getByRole('button', { name: 'Add milestone' }).click();
+    await page.mouse.click(barBox.x + barBox.width, projectRowBox.y + projectRowBox.height / 2);
+
+    const editor = page.locator('#milestone-popover');
+    await expect(editor).toBeVisible();
+    await editor.locator('input[name=title]').fill('Users migration checkpoint');
+    await editor.locator('textarea[name=description]').fill('An independent checkpoint to connect later.');
+    await editor.locator('button[type=submit]').click();
+
+    const milestone = page.locator('.milestone[data-title="Users migration checkpoint"]');
+    await expect(milestone).toBeVisible();
+    await expect(milestone).not.toHaveAttribute('data-task-id', taskId);
+    const milestoneBox = await milestone.boundingBox();
+    await page.mouse.click(milestoneBox.x + milestoneBox.width / 2, milestoneBox.y + milestoneBox.height / 2);
+
+    await expect(editor).toBeVisible();
+    const proposal = editor.locator(`#milestone-task-proposals [data-task-id="${taskId}"]`);
+    await expect(proposal).toBeVisible();
+    await proposal.getByRole('button', { name: 'Connect' }).click();
+
+    await expect(editor).toHaveCount(0);
+    await expect(milestone).toHaveAttribute('data-task-id', taskId);
+  });
+
+  for (const [view, url] of [['project', '/'], ['resource', '/resources/']]) {
+    test(`task bars use day-center date anchors in ${view} view`, async ({ appPage: page }) => {
+      await page.goto(url);
+      await page.locator('#zoom-slider').evaluate(el => {
+        el.value = 37;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await expect(page.locator('#grid-scroll')).toHaveAttribute('data-px-per-day', '37');
+      const positions = await page.locator('.bar').evaluateAll(bars => {
+        const grid = document.getElementById('grid-scroll');
+        const start = Date.parse(grid.dataset.chartStart);
+        const ppd = Number(grid.dataset.pxPerDay);
+        const anchor = date => ((Date.parse(date) - start) / 86400000 + 0.5) * ppd;
+        return bars.map(bar => {
+          const style = getComputedStyle(bar);
+          const left = parseFloat(style.left);
+          return {
+            left,
+            right: left + parseFloat(style.width),
+            expectedLeft: anchor(bar.dataset.start),
+            expectedRight: anchor(bar.dataset.end),
+          };
+        });
+      });
+      expect(positions.length).toBeGreaterThan(0);
+      for (const position of positions) {
+        expect(position.left).toBeCloseTo(position.expectedLeft, 1);
+        expect(position.right).toBeCloseTo(position.expectedRight, 1);
+      }
+    });
+  }
+
+  test('milestone diamonds are centered in their date cells at every density', async ({ appPage: page }) => {
+    for (const density of [36, 37, 72]) {
+      await page.locator('#zoom-slider').evaluate((el, value) => {
+        el.value = value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }, density);
+      await expect(page.locator('#grid-scroll')).toHaveAttribute('data-px-per-day', String(density));
+
+      const positions = await page.locator('.milestone').evaluateAll(markers => {
+        const grid = document.querySelector('#grid-scroll');
+        const start = Date.parse(`${grid.dataset.chartStart}T00:00:00Z`);
+        const ppd = Number(grid.dataset.pxPerDay);
+        return markers.map(marker => {
+          const bar = document.getElementById(`bar-${marker.dataset.taskId}`);
+          return {
+            center: parseFloat(getComputedStyle(marker).left) + 7,
+            expected: ((Date.parse(`${marker.dataset.date}T00:00:00Z`) - start) / 86400000 + 0.5) * ppd,
+            label: parseFloat(getComputedStyle(marker.nextElementSibling).left),
+            taskRight: bar ? parseFloat(bar.style.left) + parseFloat(bar.style.width) : null,
+          };
+        });
+      });
+      expect(positions.some(position => position.taskRight !== null)).toBe(true);
+      for (const position of positions) {
+        expect(position.center).toBeCloseTo(position.expected, 1);
+        expect(position.label).toBeCloseTo(position.center + 12, 1);
+        if (position.taskRight !== null) expect(position.center).toBeCloseTo(position.taskRight, 1);
+      }
+    }
+  });
+
+  test('milestones offer an optional move explanation by default', async ({ appPage: page }) => {
+    const milestone = page.locator('.milestone[data-task-id]').first();
+    const oldDate = await milestone.getAttribute('data-date');
+    await milestone.scrollIntoViewIfNeeded();
+    const box = await milestone.boundingBox();
+    const ppd = parseFloat(await page.locator('#grid-scroll').evaluate(el => el.dataset.pxPerDay));
+
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + ppd * 2, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+
+    const dialog = page.locator('#milestone-move-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(milestone).toHaveAttribute('data-date', oldDate);
+    await expect(dialog.locator('textarea[name=reason]')).not.toHaveAttribute('required', '');
+    await expect(dialog.getByRole('button', { name: 'Move milestone' })).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Move milestone' }).click();
+    await expect(dialog).not.toBeVisible();
+    await expect(milestone).not.toHaveAttribute('data-date', oldDate);
+
+    // Editor date changes offer the same optional prompt, and retain a supplied reason.
+    await milestone.click();
+    const editor = page.locator('#milestone-popover');
+    await editor.locator('input[name=date]').fill(oldDate);
+    await editor.locator('button[type=submit]').click();
+    await expect(dialog).toBeVisible();
+    await dialog.locator('textarea[name=reason]').fill('Partner is ready earlier');
+    await dialog.getByRole('button', { name: 'Move milestone' }).click();
+    await expect(milestone).toHaveAttribute('data-date', oldDate);
+    await page.goto('/activity/');
+    await expect(page.locator('.activity-event[data-action="milestone.moved"]').first()).toContainText('Partner is ready earlier');
+  });
+
+  test('workspace optional milestone reasons can be disabled without disabling required reasons', async ({ appPage: page }) => {
+    await page.goto('/workspaces/settings/');
+    const setting = page.getByLabel('Offer a reason when moving milestones', { exact: true });
+    await expect(setting).toBeChecked();
+    await setting.uncheck();
+    await page.locator('#workspace-milestone-settings button[type=submit]').click();
+    await expect(setting).not.toBeChecked();
+    await page.reload();
+    await expect(setting).not.toBeChecked();
+    await page.goto('/');
+
+    const milestone = page.locator('.milestone[data-task-id]').first();
+    const oldDate = await milestone.getAttribute('data-date');
+    await milestone.scrollIntoViewIfNeeded();
+    let box = await milestone.boundingBox();
+    const ppd = parseFloat(await page.locator('#grid-scroll').getAttribute('data-px-per-day'));
+    const drag = async () => {
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + ppd * 2, box.y + box.height / 2, { steps: 8 });
+      await page.mouse.up();
+    };
+    await drag();
+    await expect(milestone).not.toHaveAttribute('data-date', oldDate);
+    await expect(page.locator('#milestone-move-dialog')).not.toBeVisible();
+
+    await milestone.click();
+    const editor = page.locator('#milestone-popover');
+    await editor.locator('input[name=date]').fill(oldDate);
+    await editor.locator('button[type=submit]').click();
+    await expect(milestone).toHaveAttribute('data-date', oldDate);
+    await expect(editor).toHaveCount(0);
+    await milestone.click();
+    await editor.locator('input[name=require_move_reason]').check();
+    await editor.locator('button[type=submit]').click();
+    await expect(editor).toHaveCount(0);
+    box = await milestone.boundingBox();
+    await drag();
+    const dialog = page.locator('#milestone-move-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Move milestone' })).toBeDisabled();
+    await dialog.locator('textarea[name=reason]').fill('ab');
+    await expect(dialog.getByRole('button', { name: 'Move milestone' })).toBeDisabled();
+    await dialog.locator('textarea[name=reason]').fill('Required even with workspace prompts off');
+    await dialog.getByRole('button', { name: 'Move milestone' }).click();
+    await expect(milestone).not.toHaveAttribute('data-date', oldDate);
+  });
+
+  test('a milestone configured to require explanations prompts before a move is saved', async ({ appPage: page }) => {
+    const milestone = page.locator('.milestone[data-task-id]').first();
+    await milestone.scrollIntoViewIfNeeded();
+    let box = await milestone.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    const requireReason = page.locator('#milestone-popover input[name=require_move_reason]');
+    await expect(requireReason).not.toBeChecked();
+    await requireReason.check();
+    await page.locator('#milestone-popover button[type=submit]').click();
+    await expect(page.locator('#milestone-popover')).toHaveCount(0);
+
+    const taskId = await milestone.getAttribute('data-task-id');
+    const title = await milestone.getAttribute('data-title');
+    const bar = page.locator(`#bar-${taskId}`);
+    const beforeEnd = await bar.getAttribute('data-end');
+    const expectedDate = new Date(`${beforeEnd}T00:00:00Z`);
+    expectedDate.setUTCDate(expectedDate.getUTCDate() + 2);
+    const afterDate = expectedDate.toISOString().slice(0, 10);
+    await milestone.scrollIntoViewIfNeeded();
+    box = await milestone.boundingBox();
+    const ppd = parseFloat(await page.locator('#grid-scroll').evaluate(el => el.dataset.pxPerDay));
+
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + ppd * 2, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+
+    const dialog = page.locator('#milestone-move-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(title);
+    await expect(dialog.locator('[data-original-date]')).toHaveText(germanNumericDate(beforeEnd));
+    await expect(dialog.locator('[data-new-date]')).toHaveText(germanNumericDate(afterDate));
+    await expect(dialog.getByRole('button', { name: 'Waiting for feedback' })).toBeVisible();
+    await expect(bar).toHaveAttribute('data-end', beforeEnd);
+
+    const submit = dialog.getByRole('button', { name: 'Move milestone' });
+    await expect(submit).toBeDisabled();
+    await dialog.locator('textarea[name=reason]').fill('A customer dependency needs two more days.');
+    await expect(submit).toBeEnabled();
+    await submit.click();
+
+    await expect(dialog).not.toBeVisible();
+    await expect(bar).toHaveAttribute('data-end', afterDate);
+    await expect(page.locator(`.milestone[data-task-id="${taskId}"]`)).toHaveAttribute('data-date', afterDate);
+    await expect(page.locator('#toast-slot')).toContainText(`moved to ${germanNumericDate(afterDate)}`);
+
+    await page.goto('/activity/');
+    const event = page.locator('.activity-event[data-action="milestone.moved"]').first();
+    await expect(event).toContainText('A customer dependency needs two more days.');
+  });
+
+  test('changing a milestone date in the editor also prompts and Escape keeps the original date', async ({ appPage: page }) => {
+    const milestone = page.locator('.chart-row.proj .milestone').first();
+    const originalDate = await milestone.getAttribute('data-date');
+    const proposed = new Date(`${originalDate}T00:00:00Z`);
+    proposed.setUTCDate(proposed.getUTCDate() + 1);
+    const proposedDate = proposed.toISOString().slice(0, 10);
+
+    await milestone.scrollIntoViewIfNeeded();
+    const box = await milestone.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    const editor = page.locator('#milestone-popover');
+    await expect(editor).toBeVisible();
+    await editor.locator('input[name=require_move_reason]').check();
+    await editor.locator('button[type=submit]').click();
+    await expect(editor).toHaveCount(0);
+
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(editor).toBeVisible();
+    await editor.locator('input[name=date]').fill(proposedDate);
+    await editor.locator('button[type=submit]').click();
+
+    const dialog = page.locator('#milestone-move-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(milestone).toHaveAttribute('data-date', originalDate);
+    await page.keyboard.press('Escape');
+
+    await expect(dialog).not.toBeVisible();
+    await expect(editor).toBeVisible();
+    await expect(editor.locator('input[name=date]')).toHaveValue(originalDate);
+    await expect(milestone).toHaveAttribute('data-date', originalDate);
+  });
+
+  test('production milestone modules share the hashed Datastar runtime', async ({ appPage: page }) => {
+    test.setTimeout(60000);
+    const staticRoot = await mkdtemp(path.join(tmpdir(), 'nano-pm-static-'));
+    const cwd = path.resolve(__dirname, '../..');
+    const env = djangoEnv({
+      DJANGO_SETTINGS_MODULE: 'config.settings',
+      DJANGO_DEBUG: 'false',
+      DJANGO_SECRET_KEY: 'django-insecure-dev-only-DO-NOT-USE-IN-PROD',
+      DJANGO_ALLOWED_HOSTS: 'localhost,127.0.0.1',
+      DJANGO_STATIC_ROOT: staticRoot,
+    });
+    let server;
+    try {
+      await promisify(execFile)('uv', ['run', 'python', 'src/manage.py', 'collectstatic', '--noinput', '--verbosity', '0'], { cwd, env });
+      // DEBUG=False uses WhiteNoise, not the development StaticFilesHandler.
+      // Share only this worker's DB; never migrate or reseed its live state.
+      server = await startServer(env, { initialize: false });
+      const url = server.url;
+
+      // Check module identity before executing it, so a duplicate-runtime
+      // regression fails as a URL mismatch, not a browser freeze/timeout.
+      const html = await (await page.request.get(`${url}/`)).text();
+      const runtime = html.match(/src="([^"]*\/vendor\/datastar-rocket[^\"]+\.js)"/)[1];
+      const component = html.match(/src="([^"]*\/js\/milestone-label[^\"]+\.js)"/)[1];
+      expect(runtime).toMatch(/datastar-rocket-1\.0\.4\.[a-f0-9]+\.js$/);
+      const source = await (await page.request.get(new URL(component, url).href)).text();
+      const imported = source.match(/import\s+\{\s*rocket\s*\}\s+from\s+['"]([^'"]+)['"]/)[1];
+      expect(new URL(imported, new URL(component, url)).href).toBe(new URL(runtime, url).href);
+
+      const modules = new Set();
+      const errors = [];
+      page.on('request', request => {
+        if (request.url().includes('/vendor/datastar-rocket')) modules.add(request.url());
+      });
+      page.on('pageerror', error => errors.push(error.message));
+      await page.goto(url);
+      await expect(page.locator('nano-milestone-label > span').first()).toHaveCSS('max-width', /^\d+(\.\d+)?px$/);
+      // Exercise a real Datastar/SSE interaction with the production bundle.
+      await page.locator('.milestone').first().click();
+      await expect(page.locator('#milestone-popover')).toBeVisible();
+      expect([...modules]).toEqual([new URL(runtime, url).href]);
+      expect(errors).toEqual([]);
+    } finally {
+      if (server) await server.stop();
+      await rm(staticRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('milestone components are safe when Datastar loads before their definition', async ({ page, request }) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    // Reproduce a cold/slow component download while Datastar starts normally.
+    await page.route('**/static/js/milestone-label.js', async route => {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      await route.continue();
+    });
+    await reset(request);
+    await login(page);
+    expect(errors).toEqual([]);
+    await expect(page.locator('nano-milestone-label > span').first())
+      .toHaveCSS('max-width', /^\d+(\.\d+)?px$/);
+  });
+
+  test('milestone labels truncate before nearby diamonds and reveal on hover and focus', async ({ appPage: page }) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const first = page.locator('.chart-row.proj .milestone').first();
+    const firstId = await first.getAttribute('data-milestone-id');
+    const projectId = await first.getAttribute('data-project-id');
+    const date = await first.getAttribute('data-date');
+    const next = new Date(`${date}T00:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    const nextDate = next.toISOString().slice(0, 10);
+    const title = 'A long milestone title that must remain readable in full';
+
+    // Use the real Datastar bridge and wait for server-committed attributes.
+    await page.evaluate(({ firstId, title }) => {
+      window.dispatchEvent(new CustomEvent('nano-commit', { detail: {
+        url: `/milestones/${firstId}/update/`, data: { title },
+      } }));
+    }, { firstId, title });
+    await expect(first).toHaveAttribute('data-title', title);
+    await page.evaluate(({ projectId, nextDate }) => {
+      window.dispatchEvent(new CustomEvent('nano-commit', { detail: {
+        url: `/projects/${projectId}/milestones/`, data: { date: nextDate },
+      } }));
+    }, { projectId, nextDate });
+    const editor = page.locator('#milestone-popover');
+    await expect(editor).toBeVisible();
+    const secondId = await editor.getAttribute('data-milestone-id');
+    await editor.locator('input[name=title]').fill('Nearby checkpoint');
+    await editor.locator('textarea[name=description]').fill('A close checkpoint.');
+    await editor.locator('button[type=submit]').click();
+    await expect(editor).toHaveCount(0);
+    const second = page.locator(`#ms-${secondId}`);
+    await expect(second).toHaveAttribute('data-date', nextDate);
+    await first.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+
+    const label = page.locator(`#ms-${firstId} + .milestone-label`);
+    await expect(label).toHaveText(title);
+    await expect.poll(() => label.evaluate(el => {
+      const text = el.firstElementChild || el;
+      return text.scrollWidth > text.clientWidth;
+    })).toBe(true);
+    expect(await label.evaluate(el => el.getBoundingClientRect().right))
+      .toBeLessThan(await second.evaluate(el => el.getBoundingClientRect().left));
+    expect(await label.evaluate(el => getComputedStyle(el.firstElementChild || el).textOverflow)).toBe('ellipsis');
+
+    await first.hover();
+    await expect.poll(() => label.evaluate(el => {
+      const text = el.firstElementChild || el;
+      return text.scrollWidth <= text.clientWidth;
+    })).toBe(true);
+    expect(await label.evaluate(el => Number(getComputedStyle(el).zIndex)))
+      .toBeGreaterThan(await second.evaluate(el => Number(getComputedStyle(el).zIndex)));
+    expect(await label.evaluate(el => getComputedStyle(el.firstElementChild || el).backgroundColor))
+      .not.toBe('rgba(0, 0, 0, 0)');
+
+    // The foreground label must not steal hover from a covered diamond.
+    await second.hover();
+    await expect.poll(() => label.evaluate(el => {
+      const text = el.firstElementChild || el;
+      return text.scrollWidth > text.clientWidth;
+    })).toBe(true);
+    await first.focus();
+    await expect.poll(() => label.evaluate(el => {
+      const text = el.firstElementChild || el;
+      return text.scrollWidth <= text.clientWidth;
+    })).toBe(true);
+    await first.press('Enter');
+    await expect(page.locator('#milestone-popover input[name=title]')).toHaveValue(title);
+    expect(errors).toEqual([]);
+  });
+
+  test('milestone label components recalculate after density changes and SSE patches', async ({ appPage: page }) => {
+    const first = page.locator('.chart-row.proj .milestone').first();
+    const id = await first.getAttribute('data-milestone-id');
+    const date = await first.getAttribute('data-date');
+    const projectId = await first.getAttribute('data-project-id');
+    const title = 'Long checkpoint label for overlap testing';
+    await page.evaluate(({ id, title }) => {
+      window.dispatchEvent(new CustomEvent('nano-commit', { detail: {
+        url: `/milestones/${id}/update/`, data: { title },
+      } }));
+    }, { id, title });
+    await expect(first).toHaveAttribute('data-title', title);
+    const next = new Date(`${date}T00:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    await page.evaluate(({ projectId, date }) => {
+      window.dispatchEvent(new CustomEvent('nano-commit', { detail: {
+        url: `/projects/${projectId}/milestones/`, data: { date },
+      } }));
+    }, { projectId, date: next.toISOString().slice(0, 10) });
+    const editor = page.locator('#milestone-popover');
+    await expect(editor).toBeVisible();
+    const newId = await editor.getAttribute('data-milestone-id');
+    await editor.locator('input[name=title]').fill('Nearby checkpoint');
+    await editor.locator('textarea[name=description]').fill('A close checkpoint.');
+    await editor.locator('button[type=submit]').click();
+    await expect(editor).toHaveCount(0);
+    await first.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    const label = page.locator(`#ms-${id} + .milestone-label`);
+    const width = () => label.evaluate(el => (el.firstElementChild || el).getBoundingClientRect().width);
+    await expect.poll(width).toBeLessThan(36);
+    const before = await width();
+    await page.locator('#zoom-slider').evaluate(el => {
+      el.value = el.max;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await expect(page.locator('#grid-scroll')).toHaveAttribute('data-px-per-day', '72');
+    await expect.poll(width).toBeGreaterThan(before + 30);
+    await first.scrollIntoViewIfNeeded();
+    await first.hover();
+    await expect.poll(width).toBeGreaterThan(100);
+    await page.mouse.move(0, 0);
+
+    // Deleting the neighbour must release the space without a reload.
+    await page.evaluate(newId => {
+      window.dispatchEvent(new CustomEvent('nano-commit', { detail: {
+        url: `/milestones/${newId}/delete/`, data: {},
+      } }));
+    }, newId);
+    await expect(page.locator(`#ms-${newId}`)).toHaveCount(0);
+    await expect.poll(width).toBeGreaterThan(100);
+    await expect(label).toHaveText(title);
+  });
+
+  test('clicking a task milestone opens the regular milestone editor', async ({ appPage: page }) => {
+    const ms = page.locator('.chart-row.proj .milestone').first();
+    const taskId = await ms.getAttribute('data-task-id');
+    await ms.scrollIntoViewIfNeeded();
+    const box = await ms.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForSelector('#milestone-popover');
+    await expect(page.locator('#milestone-popover input[name=title]')).toHaveValue('v2 API beta');
+    const editor = page.locator('#milestone-popover');
+    await expect(editor.locator('textarea[name=description]')).toBeVisible();
+    await expect(editor.locator('#milestone-task-proposals')).toHaveCount(0);
+    await expect(editor.locator('button', { hasText: 'Delete' })).toBeVisible();
+    await expect(editor.locator('button', { hasText: 'Cancel' })).toHaveCount(0);
+    await expect(page.locator(`#bar-${taskId}`)).toBeVisible();
+  });
+
+  test('the milestone move-reason setting wraps inside the drawer', async ({ appPage: page }) => {
+    await page.locator('.lang-btn', { hasText: 'DE' }).click();
+    const milestone = page.locator('.chart-row.proj .milestone').first();
+    await milestone.scrollIntoViewIfNeeded();
+    const box = await milestone.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+
+    const setting = page.locator('#milestone-require-move-reason');
+    await expect(setting).toBeVisible();
+    expect(await setting.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  });
+
+  test('milestone editor requires a description before saving', async ({ appPage: page }) => {
+    const ms = page.locator('.chart-row.proj .milestone').first();
+    await ms.scrollIntoViewIfNeeded();
+    const box = await ms.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.locator('#milestone-popover')).toBeVisible();
+
+    const description = page.locator('#milestone-popover textarea[name=description]');
+    await expect(description).toHaveAttribute('required', '');
+    await description.fill('');
+    await page.locator('#milestone-popover button[type=submit]').click();
+
+    await expect(page.locator('#milestone-popover')).toBeVisible();
+    await expect(description).toBeFocused();
+    expect(await description.evaluate(el => el.validity.valueMissing)).toBe(true);
+  });
+
+  test('the task milestone control only selects existing milestones', async ({ appPage: page }) => {
+    await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).click();
+    const select = page.locator('#task-popover select[name=milestone_id]');
+    await expect(select).toBeVisible();
+    await expect(page.locator('#task-popover input[name=milestone_title]')).toHaveCount(0);
+    await expect(select.locator('option')).toHaveCount(1);
+    await expect(select.locator('option').first()).toHaveAttribute('value', '');
+  });
+
+  test('clearing a task milestone selection disconnects without deleting the milestone', async ({ appPage: page }) => {
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(2);
+    const bar = page.locator('.bar', { hasText: 'Cutover and deprecation' });
+    const taskId = await bar.getAttribute('data-task-id');
+    const milestone = page.locator(`.milestone[data-task-id="${taskId}"]`);
+    const milestoneId = await milestone.getAttribute('data-milestone-id');
+    await bar.click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+    await page.locator('#task-milestone-select').selectOption('');
+    await page.click('#task-popover button[type=submit]');
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(2);
+    await expect(page.locator(`#ms-${milestoneId}`)).not.toHaveAttribute('data-task-id', taskId);
+  });
+
+  test('task milestone selection only lists free milestones from the same project', async ({ appPage: page }) => {
+    const project = page.locator('.project-group').filter({ hasText: 'Onboarding revamp' });
+    await project.locator('.left-cell.proj').click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+    await page.click('#project-popover #pp-add-milestone');
+    await placeMilestoneGhost(page, project);
+    await page.fill('#milestone-popover input[name=title]', 'Onboarding-only checkpoint');
+    await page.fill('#milestone-popover textarea[name=description]', 'Onboarding-only checkpoint description.');
+    await page.click('#milestone-popover button[type=submit]');
+    await expect(page.locator('#milestone-popover')).toHaveCount(0);
+
+    await page.locator('.bar', { hasText: 'Migrate /users endpoints' }).click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+    const select = page.locator('#task-milestone-select');
+    await expect(select.locator('option', { hasText: 'Onboarding-only checkpoint' })).toHaveCount(0);
+  });
+
+  test('task milestone selection can link an existing free milestone', async ({ appPage: page }) => {
+    const project = page.locator('.project-group').filter({ hasText: 'API Migration' });
+    await project.locator('.left-cell.proj').click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+    await page.click('#project-popover #pp-add-milestone');
+    await placeMilestoneGhost(page, project);
+    await page.fill('#milestone-popover input[name=title]', 'Reusable checkpoint');
+    await page.fill('#milestone-popover textarea[name=description]', 'Reusable checkpoint description.');
+    await page.click('#milestone-popover button[type=submit]');
+    await expect(page.locator('#milestone-popover')).toHaveCount(0);
+
+    const freeMilestone = page.locator('.milestone:not([data-task-id])').first();
+    await expect(freeMilestone).toBeVisible();
+    const milestoneId = await freeMilestone.getAttribute('data-milestone-id');
+
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    const taskId = await bar.getAttribute('data-task-id');
+    await bar.click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+
+    const select = page.locator('#task-milestone-select');
+    await expect(select.locator(`option[value="${milestoneId}"]`)).toHaveText('Reusable checkpoint');
+
+    await select.selectOption(milestoneId);
+    await page.click('#task-popover button[type=submit]');
+    await expect(page.locator('#task-popover')).toHaveCount(0);
+
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(3);
+    await expect(page.locator(`#ms-${milestoneId}`)).toHaveAttribute('data-task-id', taskId);
+    await expect(page.locator('.milestone-label', { hasText: 'Reusable checkpoint' })).toBeVisible();
+    expect(await page.locator(`#ms-${milestoneId}`).getAttribute('data-date'))
+      .toBe(await page.locator(`#bar-${taskId}`).getAttribute('data-end'));
+  });
+
+  test('+ Project at the bottom adds a new project at the end', async ({ appPage: page }) => {
+    await expect(page.locator('.left-cell.proj')).toHaveCount(3);
+    await page.locator('.add-project-row').last().click();
+    await expect(page.locator('.left-cell.proj')).toHaveCount(4);
+    // New project is the last entry in the list
+    const lastProj = page.locator('.left-cell.proj').last();
+    await expect(lastProj).toContainText('New project');
+  });
+
+  test('+ Project at the top adds a new project at the start', async ({ appPage: page }) => {
+    await expect(page.locator('.left-cell.proj')).toHaveCount(3);
+    await page.locator('.add-project-row').first().click();
+    await expect(page.locator('.left-cell.proj')).toHaveCount(4);
+    // New project is the first entry in the list
+    const firstProj = page.locator('.left-cell.proj').first();
+    await expect(firstProj).toContainText('New project');
+  });
+
+  test('task creation patches only its project in a large workspace', async ({ appPage: page }) => {
+    test.setTimeout(60000);
+    await notificationDB(`
+from data.models import Project, Task
+workspace = Project.objects.first().workspace
+start = Task.objects.first().start
+end = Task.objects.first().end
+projects = Project.objects.bulk_create([
+    Project(workspace=workspace, name=f'Unrelated performance project {i}', order=100 + i)
+    for i in range(80)
+])
+Task.objects.bulk_create([
+    Task(project=project, title=f'Unrelated task {i}', start=start, end=end)
+    for project in projects for i in range(4)
+])
+print('ready')
+`);
+    await page.reload();
+    const project = page.locator('.project-group').first();
+    const projectId = await project.getAttribute('data-project-id');
+    const barsBefore = await page.locator('.bar').count();
+    const arrowBefore = await page.locator('#arrows path.hit').evaluateAll(paths => paths.map(p => p.getAttribute('d')));
+    // Keyboard creation uses today's preview, inside the existing date extent.
+    await project.getByRole('button', { name: 'Add task' }).click();
+    const row = project.locator('.task-creation-timeline');
+    const responsePromise = page.waitForResponse(r => r.url().endsWith('/tasks/create/'));
+    const started = Date.now();
+    await row.press('Enter');
+    const response = await responsePromise;
+    const payload = await response.text();
+    await expect(page.locator('.bar')).toHaveCount(barsBefore + 1);
+    await expect(page.locator('#task-popover')).toBeVisible();
+    const timing = response.request().timing();
+    console.log(`task creation: ${Date.now() - started}ms including Playwright action, ${Math.round(timing.responseEnd - timing.requestStart)}ms request, ${Buffer.byteLength(payload)} SSE bytes`);
+    // The project selector still contains all choices, but no unrelated chart rows are sent.
+    expect(payload.includes('id="grid-scroll"'), 'creation must not send the whole chart').toBe(false);
+    expect(payload).toContain(`id="project-group-${projectId}"`);
+    expect(payload).not.toContain('Unrelated task');
+    await expect(page.locator('#task-project option')).toHaveCount(83);
+    await expect(page.locator('#task-assignees option')).toHaveCount(4);
+    await expect.poll(() => page.locator('#arrows path.hit').evaluateAll(paths => paths.map(p => p.getAttribute('d')))).not.toEqual(arrowBefore);
+    const arrows = await page.locator('#arrows path.hit').evaluateAll(paths => paths.map(path => {
+      const [from, to] = path.dataset.dep.split('-');
+      const numbers = path.getAttribute('d').match(/-?\d+(?:\.\d+)?/g).map(Number);
+      const a = document.querySelector(`.bar[data-task-id="${from}"]`).getBoundingClientRect();
+      const b = document.querySelector(`.bar[data-task-id="${to}"]`).getBoundingClientRect();
+      const svg = path.closest('svg').getBoundingClientRect();
+      return [numbers[1] - (a.y + a.height / 2 - svg.y), numbers.at(-1) - (b.y + b.height / 2 - svg.y)];
+    }));
+    for (const [fromDelta, toDelta] of arrows) {
+      expect(Math.abs(fromDelta)).toBeLessThanOrEqual(1);
+      expect(Math.abs(toDelta)).toBeLessThanOrEqual(1);
+    }
+    // A small response alone is insufficient: guard against loading all tasks
+    // and throwing most away. Exercise the real streaming endpoints with the
+    // same worker DB, recording which ORM objects they materialise.
+    const context = await page.locator('#grid-scroll').evaluate(el => ({
+      start: el.dataset.chartStart, end: el.dataset.chartEnd,
+      zoom: el.dataset.zoom, ppd: Number(el.dataset.pxPerDay),
+    }));
+    const newTaskId = await page.locator('#task-popover').getAttribute('data-discard-url');
+    const loaded = JSON.parse(await notificationDB(`
+from unittest.mock import patch
+from django.contrib.auth import get_user_model
+from django.test import Client
+from data.models import Task
+client = Client(HTTP_HOST='localhost')
+client.force_login(get_user_model().objects.get(username='demo'))
+project_id = ${projectId}
+task_id = ${Number(newTaskId.split('/')[2])}
+original = Task.from_db
+seen = []
+def track(*args, **kwargs):
+    task = original(*args, **kwargs)
+    seen.append(task.project_id)
+    return task
+with patch.object(Task, 'from_db', side_effect=track):
+    response = client.get(f'/tasks/{task_id}/popover/')
+    b''.join(response.streaming_content)
+    editor = list(seen)
+    seen.clear()
+    with patch('actions.manage_tasks.cascade_workspace', side_effect=AssertionError('Unconnected creation must not cascade')):
+        response = client.post('/tasks/create/', data=json.dumps({
+            'project_id': project_id, 'title': 'Scoped read check',
+            'start': Task.objects.get(pk=task_id).start.isoformat(),
+            'end': Task.objects.get(pk=task_id).end.isoformat(),
+            'chart_context': json.loads('${JSON.stringify(context)}'),
+        }), content_type='application/json')
+        payload = b''.join(response.streaming_content).decode()
+        assert 'id="grid-scroll"' not in payload
+    creation = list(seen)
+print(json.dumps({'editor': editor, 'creation': creation}))
+`));
+    expect(loaded.editor).toEqual([Number(projectId)]);
+    expect(new Set(loaded.creation)).toEqual(new Set([Number(projectId)]));
+  });
+
+  for (const scenario of ['collapsed project', 'team filter', 'hidden project date bounds']) {
+    test(`project task patches preserve ${scenario}`, async ({ appPage: page }) => {
+      if (scenario === 'hidden project date bounds') {
+        await notificationDB(`
+from datetime import timedelta
+from data.models import Project, Task, Milestone, Workspace
+workspace = Project.objects.first().workspace
+project = Project.objects.create(workspace=workspace, name='Hidden date bounds', completed_at=timezone.now())
+Task.objects.create(project=project, title='Hidden early task', start=timezone.localdate() - timedelta(days=200), end=timezone.localdate())
+Milestone.objects.create(project=project, title='Hidden late milestone', date=timezone.localdate() + timedelta(days=400))
+foreign = Project.objects.create(workspace=Workspace.objects.exclude(pk=workspace.pk).first(), name='Foreign date bounds')
+Task.objects.create(project=foreign, title='Foreign task', start='1900-01-01', end='2100-01-01')
+print('ready')
+`);
+        await page.reload();
+        await expect(page.locator('.project-group')).toHaveCount(3);
+      }
+      if (scenario === 'team filter') {
+        await page.locator('#team-filter summary').click();
+        await page.locator('#team-filter .team-filter-option', { hasText: 'Design' }).click();
+        await expect(page.locator('.project-group')).toHaveCount(2);
+      }
+      const project = page.locator('.project-group').first();
+      const projectId = await project.getAttribute('data-project-id');
+      const rowsBefore = await page.locator('.left-cell.task:visible').count();
+      if (scenario === 'collapsed project') {
+        const saved = page.waitForResponse(r => r.url().endsWith(`/projects/${projectId}/toggle-collapse/`));
+        await project.locator('.collapse-toggle').click();
+        await saved;
+        await expect(project.locator('.left-cell.task:visible')).toHaveCount(0);
+      }
+      const responsePromise = page.waitForResponse(r => r.url().endsWith('/tasks/create/'));
+      await project.getByRole('button', { name: 'Add task' }).click();
+      await project.locator('.task-creation-timeline').press('Enter');
+      const response = await responsePromise;
+      const payload = await response.text();
+      expect(payload.includes('id="grid-scroll"')).toBe(false);
+      expect(payload).toContain(`id="project-group-${projectId}"`);
+      await expect(page.locator('#task-popover')).toBeVisible();
+      if (scenario === 'collapsed project') {
+        await expect(project.locator('.left-cell.task:visible')).toHaveCount(0);
+        await expect(project.locator('.bar', { hasText: 'New task' })).toHaveCount(1);
+      } else if (scenario === 'team filter') {
+        // New tasks are unassigned; the active team filter must still exclude them.
+        await expect(page.locator('.left-cell.task:visible')).toHaveCount(rowsBefore);
+        await expect(project.locator('.bar', { hasText: 'New task' })).toHaveCount(0);
+      } else {
+        await expect(project.locator('.bar', { hasText: 'New task' })).toHaveCount(1);
+      }
+    });
+  }
+
+  for (const scenario of ['earlier dates', 'later dates', 'missing context', 'stale zoom', 'stale density', 'resource view']) {
+    test(`task creation falls back to a full chart for ${scenario}`, async ({ appPage: page }) => {
+      const projectId = Number(await page.locator('.project-group').first().getAttribute('data-project-id'));
+      if (scenario === 'resource view') await page.goto('/resources/');
+      const before = await page.locator('#grid-scroll').evaluate(el => ({ start: el.dataset.chartStart, end: el.dataset.chartEnd }));
+      const responsePromise = page.waitForResponse(r => r.url().endsWith('/tasks/create/'));
+      await page.evaluate(({ projectId, scenario }) => {
+        const sc = document.getElementById('grid-scroll');
+        const iso = date => date.toISOString().slice(0, 10);
+        const addDays = (date, days) => new Date(Date.parse(date) + days * 86400000);
+        const today = iso(new Date());
+        const payload = {
+          project_id: projectId, title: 'Fallback task', start: today, end: iso(addDays(today, 7)),
+          chart_context: { start: sc.dataset.chartStart, end: sc.dataset.chartEnd, zoom: sc.dataset.zoom, ppd: Number(sc.dataset.pxPerDay) },
+        };
+        if (scenario === 'earlier dates') payload.start = iso(addDays(sc.dataset.chartStart, -40));
+        if (scenario === 'later dates') payload.end = iso(addDays(sc.dataset.chartEnd, 40));
+        if (scenario === 'missing context') delete payload.chart_context;
+        if (scenario === 'stale zoom') payload.chart_context.zoom = 'unknown';
+        if (scenario === 'stale density') payload.chart_context.ppd += 1;
+        window.dispatchEvent(new CustomEvent('nano-commit', { detail: { url: '/tasks/create/', data: payload } }));
+      }, { projectId, scenario });
+      const response = await responsePromise;
+      expect(response.status()).toBe(200);
+      expect((await response.text()).includes('id="grid-scroll"')).toBe(true);
+      await expect(page.locator('#task-popover')).toBeVisible();
+      if (scenario === 'earlier dates') await expect(page.locator('#grid-scroll')).not.toHaveAttribute('data-chart-start', before.start);
+      if (scenario === 'later dates') await expect(page.locator('#grid-scroll')).not.toHaveAttribute('data-chart-end', before.end);
+      // An unassigned task is absent from resource rows but remains editable.
+      if (scenario !== 'resource view') await expect(page.locator('.bar', { hasText: 'Fallback task' })).toHaveCount(1);
+      await page.reload();
+      if (scenario !== 'resource view') await expect(page.locator('.bar', { hasText: 'Fallback task' })).toHaveCount(1);
+    });
+  }
+
+  test('explicit creation controls distinguish a new task row from milestone placement', async ({ appPage: page }) => {
+    const project = page.locator('.project-group').first();
+    const projectRow = project.locator('.chart-row.proj');
+    const sidebar = await project.locator('.left-cell.proj').boundingBox();
+    const barsBefore = await page.locator('.bar').count();
+    const milestonesBefore = await page.locator('.chart-row.proj .milestone').count();
+
+    const addTask = project.getByRole('button', { name: 'Add task' });
+    const addMilestone = project.getByRole('button', { name: 'Add milestone' });
+    await expect(addTask).toBeVisible();
+    await expect(addMilestone).toBeVisible();
+
+    await addTask.click();
+    await expect(addTask).toHaveAttribute('aria-pressed', 'true');
+    const draftLabel = project.locator('.task-creation-left');
+    const draftRow = project.locator('.task-creation-timeline');
+    await expect(draftLabel).toContainText('New task');
+    await expect(draftRow).toHaveClass(/creation-target/);
+    await expect(draftRow.locator('.task-creation-ghost')).toContainText('New task');
+    await expect(page.locator('#creation-hint')).toContainText('new task row');
+
+    const draftBox = await draftRow.boundingBox();
+    const ppd = Number(await page.locator('#grid-scroll').getAttribute('data-px-per-day'));
+    // Deliberately click the right half of a day cell: it still selects that day.
+    const draftOffset = sidebar.x + sidebar.width + 80 - draftBox.x;
+    const taskAnchor = (Math.floor(draftOffset / ppd) + 0.5) * ppd;
+    const draftY = draftBox.y + draftBox.height / 2;
+    await page.mouse.move(draftBox.x + taskAnchor + ppd / 4, draftY);
+    const taskGhost = draftRow.locator('.task-creation-ghost');
+    await expect(taskGhost).toHaveCSS('left', `${taskAnchor}px`);
+    await page.mouse.down();
+    await expect(taskGhost).toHaveCSS('left', `${taskAnchor}px`);
+    await page.mouse.up();
+
+    await expect(page.locator('.bar')).toHaveCount(barsBefore + 1);
+    await expect(page.locator('#task-popover')).toBeVisible();
+    const newTask = page.locator('.bar', { hasText: 'New task' });
+    await expect(newTask).toHaveCSS('left', `${taskAnchor}px`);
+    const taskDates = await newTask.evaluate(el => ({ start: el.dataset.start, end: el.dataset.end }));
+    const duration = (Date.parse(taskDates.end) - Date.parse(taskDates.start)) / 86400000;
+    expect(duration).toBe(7);
+    await expect(addTask).toHaveAttribute('aria-pressed', 'false');
+    await expect(project.locator('.task-creation-timeline')).toHaveCount(0);
+    await expect(page.locator('#creation-hint')).toHaveCount(0);
+
+    await page.keyboard.press('Escape');
+    await addMilestone.click();
+    await expect(addMilestone).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#creation-hint')).toContainText('preview a date');
+    const milestoneGhost = projectRow.locator('.creation-milestone-preview');
+    await expect(milestoneGhost).toBeVisible();
+    await expect(milestoneGhost.locator('.creation-date-tooltip')).toHaveText(/\d{2}\.\d{2}\.\d{4}/);
+    const currentRowBox = await projectRow.boundingBox();
+    const milestoneOffset = sidebar.x + sidebar.width + 180 - currentRowBox.x;
+    const milestoneAnchor = (Math.floor(milestoneOffset / ppd) + 0.5) * ppd;
+    await page.mouse.move(
+      currentRowBox.x + milestoneAnchor + ppd / 4,
+      currentRowBox.y + currentRowBox.height / 2,
+    );
+    await expect(milestoneGhost).toHaveCSS('left', `${milestoneAnchor}px`);
+    await page.mouse.down();
+    await expect(milestoneGhost).toHaveCSS('left', `${milestoneAnchor}px`);
+    await page.mouse.up();
+
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(milestonesBefore + 1);
+    await expect(projectRow.locator('.milestone[data-title="New milestone"]')).toHaveCSS('left', `${milestoneAnchor - 7}px`);
+    await expect(page.locator('#milestone-popover')).toBeVisible();
+    await expect(addMilestone).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  test('Escape cancels the highlighted task row without creating anything', async ({ appPage: page }) => {
+    const barsBefore = await page.locator('.bar').count();
+    const project = page.locator('.project-group').first();
+    const addTask = project.getByRole('button', { name: 'Add task' });
+    const sidebar = await project.locator('.left-cell.proj').boundingBox();
+    const chartX = sidebar.x + sidebar.width + 30;
+
+    await addTask.click();
+    const draftRow = project.locator('.task-creation-timeline');
+    const rowBox = await draftRow.boundingBox();
+    await page.mouse.move(chartX, rowBox.y + rowBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(chartX + 60, rowBox.y + rowBox.height / 2);
+    await expect(draftRow.locator('.task-creation-ghost.placing')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(project.locator('.task-creation-timeline')).toHaveCount(0);
+    await expect(page.locator('#creation-hint')).toHaveCount(0);
+    await expect(addTask).toHaveAttribute('aria-pressed', 'false');
+    await page.mouse.up();
+    await expect(page.locator('.bar')).toHaveCount(barsBefore);
+  });
+
+  test('an unarmed project row does not create, while Shift-click remains a milestone shortcut', async ({ appPage: page }) => {
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(2);
+    const barsBefore = await page.locator('.bar').count();
+
+    const leftCell = page.locator('.left-cell.proj').first();
+    const lcBox = await leftCell.boundingBox();
+    const row = page.locator('.chart-row.proj').first();
+    const rowBox = await row.boundingBox();
+    const clickX = lcBox.x + lcBox.width + 200;
+    const clickY = rowBox.y + rowBox.height / 2;
+
+    await page.mouse.click(clickX, clickY);
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(2);
+    await expect(page.locator('.bar')).toHaveCount(barsBefore);
+
+    await page.keyboard.down('Shift');
+    await page.mouse.click(clickX, clickY);
+    await page.keyboard.up('Shift');
+    await expect(page.locator('#milestone-popover')).toBeVisible();
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(3);
+  });
+
+  test('an unarmed drag does not create, while Shift-drag remains a task shortcut', async ({ appPage: page }) => {
+    const barsBefore = await page.locator('.bar').count();
+    const project = page.locator('.project-group').first();
+    const rowBox = await project.locator('.chart-row.proj').boundingBox();
+    const sidebar = await project.locator('.left-cell.proj').boundingBox();
+    const startX = sidebar.x + sidebar.width + 30;
+    const y = rowBox.y + rowBox.height / 2;
+
+    await page.mouse.move(startX, y);
+    await page.mouse.down();
+    await page.mouse.move(startX + 100, y);
+    await page.mouse.up();
+    await expect(page.locator('.bar')).toHaveCount(barsBefore);
+
+    await page.keyboard.down('Shift');
+    await page.mouse.move(startX, y);
+    await page.mouse.down();
+    await page.mouse.move(startX + 100, y, { steps: 6 });
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+    await expect(page.locator('.bar')).toHaveCount(barsBefore + 1);
+    await expect(page.locator('#task-popover')).toBeVisible();
+  });
+
+  test('Cancel on a newly-created milestone deletes it without confirmation', async ({ appPage: page }) => {
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(2);
+    let sawDialog = false;
+    page.on('dialog', async dialog => {
+      sawDialog = true;
+      await dialog.dismiss();
+    });
+
+    const project = page.locator('.project-group').first();
+    const leftCell = project.locator('.left-cell.proj');
+    const lcBox = await leftCell.boundingBox();
+    const row = project.locator('.chart-row.proj');
+    const rowBox = await row.boundingBox();
+    await project.getByRole('button', { name: 'Add milestone' }).click();
+    await page.mouse.click(lcBox.x + lcBox.width + 200, rowBox.y + rowBox.height / 2);
+
+    await expect(page.locator('#milestone-popover')).toBeVisible();
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(3);
+    await expect(page.locator('#milestone-popover button', { hasText: 'Delete' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Cancel' }).click();
+
+    await expect(page.locator('#milestone-popover')).toHaveCount(0);
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(2);
+    expect(sawDialog).toBe(false);
+  });
+
+  test('Escape on a newly-created task deletes it without confirmation', async ({ appPage: page }) => {
+    const barsBefore = await page.locator('.bar').count();
+    let sawDialog = false;
+    page.on('dialog', async dialog => {
+      sawDialog = true;
+      await dialog.dismiss();
+    });
+
+    const project = page.locator('.project-group').first();
+    const sidebar = await project.locator('.left-cell.proj').boundingBox();
+    const chartX = sidebar.x + sidebar.width + 20;
+    await project.getByRole('button', { name: 'Add task' }).click();
+    const row = project.locator('.task-creation-timeline');
+    const rowBox = await row.boundingBox();
+    await page.mouse.move(chartX, rowBox.y + rowBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(chartX + 120, rowBox.y + rowBox.height / 2, { steps: 8 });
+    await page.mouse.up();
+
+    await expect(page.locator('.bar')).toHaveCount(barsBefore + 1);
+    await expect(page.locator('#task-popover')).toBeVisible();
+    await expect(page.locator('#task-popover button', { hasText: 'Delete' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    await expect(page.locator('#task-popover')).toHaveCount(0);
+    await expect(page.locator('.bar')).toHaveCount(barsBefore);
+    expect(sawDialog).toBe(false);
+  });
+
+  test('the highlighted task row previews and creates a custom date range', async ({ appPage: page }) => {
+    const milestonesBefore = await page.locator('.chart-row.proj .milestone').count();
+    const barsBefore = await page.locator('.bar').count();
+
+    const project = page.locator('.project-group').first();
+    const sidebar = await project.locator('.left-cell.proj').boundingBox();
+    const chartX = sidebar.x + sidebar.width + 20;
+    await project.getByRole('button', { name: 'Add task' }).click();
+    const row = project.locator('.task-creation-timeline');
+    const rowBox = await row.boundingBox();
+    await page.mouse.move(chartX, rowBox.y + rowBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(chartX + 120, rowBox.y + rowBox.height / 2, { steps: 8 });
+    const ghost = row.locator('.task-creation-ghost');
+    await expect(ghost).toHaveClass(/placing/);
+    await expect(ghost.locator('.creation-date-tooltip')).toContainText('–');
+    await page.mouse.up();
+
+    await expect(page.locator('.bar')).toHaveCount(barsBefore + 1);
+    expect(await page.locator('.chart-row.proj .milestone').count()).toBe(milestonesBefore);
+  });
+
+  test('+ Add task in the project popover opens the highlighted scheduling row', async ({ appPage: page }) => {
+    const barsBefore = await page.locator('.bar').count();
+    const project = page.locator('.project-group').filter({ hasText: 'API Migration' });
+    await project.locator('.left-cell.proj').click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+    await page.click('#project-popover #pp-add-task');
+
+    await expect(page.locator('#project-popover')).toHaveCount(0);
+    await expect(page.locator('.bar')).toHaveCount(barsBefore);
+    await expect(project.locator('.task-creation-left')).toContainText('New task');
+    const row = project.locator('.task-creation-timeline');
+    const rowBox = await row.boundingBox();
+    const sidebar = await project.locator('.left-cell.proj').boundingBox();
+    await page.mouse.click(sidebar.x + sidebar.width + 40, rowBox.y + rowBox.height / 2);
+    await expect(page.locator('.bar')).toHaveCount(barsBefore + 1);
+    await expect(page.locator('#task-popover')).toBeVisible();
+  });
+
+  test('+ Add milestone in the project popover opens a ghost milestone for placement', async ({ appPage: page }) => {
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(2);
+    const project = page.locator('.project-group').filter({ hasText: 'API Migration' });
+    await project.locator('.left-cell.proj').click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+    await page.click('#project-popover #pp-add-milestone');
+
+    await expect(page.locator('#project-popover')).toHaveCount(0);
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(2);
+    const row = project.locator('.chart-row.proj');
+    await expect(row.locator('.creation-milestone-preview')).toBeVisible();
+    const rowBox = await row.boundingBox();
+    const sidebar = await project.locator('.left-cell.proj').boundingBox();
+    await page.mouse.click(sidebar.x + sidebar.width + 140, rowBox.y + rowBox.height / 2);
+    await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(3);
+    await expect(page.locator('#milestone-popover')).toBeVisible();
+  });
+
+  test('clicking a project header opens the project popover', async ({ appPage: page }) => {
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+    await expect(page.locator('#project-popover input[name=name]')).toHaveValue('API Migration');
+  });
+
+  test('hover-only project list link opens a dedicated project detail page', async ({ appPage: page }) => {
+    const row = page.locator('.left-cell.proj', { hasText: 'API Migration' });
+    const link = row.getByRole('link', { name: 'Open project details' });
+    await page.mouse.move(700, 20);
+    await expect(link).toHaveCSS('opacity', '0');
+    await row.hover();
+    await expect(link).toHaveCSS('opacity', '1');
+    await link.focus();
+    await page.mouse.move(700, 20);
+    await expect(link).toHaveCSS('opacity', '1');
+    await link.press('Enter');
+    await expect(page).toHaveURL(/\/projects\/\d+\/$/);
+    const detail = page.locator('#project-detail-page');
+    await expect(detail.getByRole('heading', { name: 'API Migration', exact: true })).toBeVisible();
+    await expect(detail).toContainText('Move public API traffic to the new v2 platform.');
+    await detail.getByRole('link', { name: 'Plan', exact: true }).click();
+    await expect(detail.locator('[data-task-id]')).toHaveCount(3);
+    await expect(detail).toContainText('Migrate /users endpoints');
+    await expect(detail).toContainText('Alex Chen');
+    await expect(detail.locator('[data-milestone-id]')).toHaveCount(1);
+    await expect(detail).toContainText('v2 API beta');
+    await expect(detail).not.toContainText('Tutorial flow v2');
+    await expect(detail).not.toContainText('Soft launch');
+    await page.reload();
+    await expect(detail.getByRole('heading', { name: 'API Migration', exact: true })).toBeVisible();
+    await detail.getByRole('link', { name: 'Back to Projects' }).click();
+    await expect(page.locator('#grid-scroll')).toBeVisible();
+  });
+
+  test('project sidebar maximize link opens the same project detail page', async ({ appPage: page }) => {
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
+    const sidebar = page.locator('#project-popover');
+    await expect(sidebar).toBeVisible();
+    const link = sidebar.getByRole('link', { name: 'Open project details' });
+    await page.mouse.move(700, 20);
+    await expect(link).toHaveCSS('opacity', '0');
+    await sidebar.hover();
+    await expect(link).toHaveCSS('opacity', '1');
+    await expect(link.locator('svg')).toBeVisible();
+    await link.click();
+    await expect(page).toHaveURL(/\/projects\/\d+\/$/);
+    await expect(page.locator('#project-detail-page h1')).toHaveText('API Migration');
+  });
+
+  test('project detail is workspace-scoped and handles empty projects', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const missing = await page.goto('/projects/999999/');
+    expect(missing.status()).toBe(404);
+    await page.goto('/');
+    await page.locator('.left-cell.add-project-row').first().click();
+    const row = page.locator('.left-cell.proj', { hasText: 'New project' });
+    await expect(row).toBeVisible();
+    const emptyId = await row.getAttribute('data-project-id');
+    await page.goto(`/projects/${emptyId}/`);
+    await expect(page.locator('#project-detail-page')).toContainText('Nobody assigned');
+    await expect(page.locator('#project-detail-page')).toContainText('No description yet.');
+    await page.getByRole('link', { name: 'Plan', exact: true }).click();
+    await expect(page.locator('#project-detail-page')).toContainText('No tasks yet.');
+    await expect(page.locator('#project-detail-page')).toContainText('No milestones yet.');
+    await postForm(page, '/workspaces/', { name: 'Other workspace' });
+    const foreign = await page.goto(`/projects/${id}/`);
+    expect(foreign.status()).toBe(404);
+  });
+
+  test('project descriptions can be edited from the sidebar', async ({ appPage: page }) => {
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+    await page.locator('#project-popover textarea[name=description]').fill('Move all public API traffic to v2 before GA.');
+    await page.locator('#project-popover button[type=submit]').click();
+    await expect(page.locator('#project-popover')).toHaveCount(0);
+
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
+    await expect(page.locator('#project-popover textarea[name=description]')).toHaveValue('Move all public API traffic to v2 before GA.');
+  });
+
+  test('workspace Teams notification settings persist without exposing webhook secrets', async ({ appPage: page }) => {
+    const url = 'http://127.0.0.1:54321/teams?sig=test-secret';
+    await configureTeams(page, url, ['milestone.created', 'milestone.updated']);
+    await page.reload();
+    await expect(page.locator('#teams-connection-status')).toHaveText('Webhook configured');
+    await expect(page.getByLabel('Microsoft Teams webhook URL')).toHaveValue('');
+    await expect(page.getByLabel('Milestone created', { exact: true })).toBeChecked();
+    await expect(page.getByLabel('Milestone date changed', { exact: true })).not.toBeChecked();
+    await expect(page.getByLabel('Milestone details changed', { exact: true })).toBeChecked();
+    await expect(page.getByLabel('Milestone deleted', { exact: true })).not.toBeChecked();
+    await page.goto('/activity/');
+    await expect(page.locator('body')).not.toContainText('test-secret');
+    await expect(page.locator('body')).toContainText('Microsoft Teams webhook URL');
+    await page.goto('/');
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+    await expect(page.locator('#project-popover input[name=teams_webhook_url]')).toHaveCount(0);
+  });
+
+  test('Teams notifications respect selected milestone events', async ({ appPage: page }) => {
+    const webhook = await startWebhookServer();
+    try {
+      await configureTeams(page, webhook.url, ['milestone.updated']);
+      await page.goto('/');
+
+      const milestone = page.locator('.chart-row.proj .milestone').first();
+      await milestone.scrollIntoViewIfNeeded();
+      const milestoneId = await milestone.getAttribute('data-milestone-id');
+      const oldDate = await milestone.getAttribute('data-date');
+      const box = await milestone.boundingBox();
+      const ppd = parseFloat(await page.locator('#grid-scroll').evaluate(el => el.dataset.pxPerDay));
+
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + ppd * 2, box.y + box.height / 2, { steps: 8 });
+      await page.mouse.up();
+      await page.locator('#milestone-move-dialog').getByRole('button', { name: 'Move milestone' }).click();
+
+      await page.waitForFunction(
+        ([id, before]) => {
+          const el = document.querySelector(`#ms-${id}`);
+          return el && el.dataset.date !== before;
+        },
+        [milestoneId, oldDate],
+        { timeout: 5000 }
+      );
+      await deliverTeamsNotifications();
+      expect(webhook.requests).toHaveLength(0);
+
+      const movedMilestone = page.locator(`#ms-${milestoneId}`);
+      await movedMilestone.scrollIntoViewIfNeeded();
+      const movedBox = await movedMilestone.boundingBox();
+      await page.mouse.click(movedBox.x + movedBox.width / 2, movedBox.y + movedBox.height / 2);
+      await expect(page.locator('#milestone-popover')).toBeVisible();
+      await page.locator('#milestone-popover input[name=title]').fill('v2 API beta updated for Teams');
+      await page.locator('#milestone-popover button[type=submit]').click();
+      await expect(page.locator('#milestone-popover')).toHaveCount(0);
+
+      await deliverTeamsNotifications();
+      expect(webhook.requests).toHaveLength(1);
+      expect(webhook.requests[0].method).toBe('POST');
+      expect(webhook.requests[0].json.type).toBe('message');
+      const card = webhook.requests[0].json.attachments[0].content;
+      expect(webhook.requests[0].json.attachments[0].contentType).toBe('application/vnd.microsoft.card.adaptive');
+      expect(card.type).toBe('AdaptiveCard');
+      expectTeamsLayout(card, 'API Migration', 'Meilenstein aktualisiert', 'v2 API beta updated for Teams');
+      expect(card.body[3].text).toBe('Bisheriger Titel: v2 API beta');
+      expect(card.body.at(-1)).toMatchObject({ text: 'demo', size: 'Small', isSubtle: true });
+    } finally {
+      await webhook.close();
+    }
+  });
+
+  test('Teams cards snapshot the actors full name when the event is queued', async ({ appPage: page }) => {
+    const webhook = await startWebhookServer();
+    try {
+      const milestoneId = await page.locator('.milestone').first().getAttribute('data-milestone-id');
+      await configureTeams(page, webhook.url, ['milestone.updated']);
+      await page.goto('/profile/');
+      await page.getByLabel('First name', { exact: true }).fill('Philipp');
+      await page.getByLabel('Last name', { exact: true }).fill('Eichhorn');
+      await page.getByRole('button', { name: 'Save profile', exact: true }).click();
+      expect(await postForm(page, `/milestones/${milestoneId}/update/`, { title: 'Actor name snapshot' })).toBe(200);
+      // Delivery must use the event's actor snapshot, not a later profile edit.
+      const workspace = await page.locator('#profile-form input[name=workspace_id]').inputValue();
+      expect(await postForm(page, '/profile/', {
+        workspace_id: workspace, first_name: 'Changed', last_name: 'After enqueue',
+        email: '', teams_upn: '',
+      })).toBe(200);
+      await deliverTeamsNotifications();
+      expect(webhook.requests).toHaveLength(1);
+      const card = webhook.requests[0].json.attachments[0].content;
+      expect(card.body.at(-1)).toMatchObject({ text: 'Philipp Eichhorn', size: 'Small', isSubtle: true });
+    } finally { await webhook.close(); }
+  });
+
+  test('Teams description notifications include the new milestone description', async ({ appPage: page }) => {
+    const webhook = await startWebhookServer();
+    try {
+      await configureTeams(page, webhook.url, ['milestone.updated']);
+      await page.goto('/');
+
+      const milestone = page.locator('.chart-row.proj .milestone').first();
+      await milestone.scrollIntoViewIfNeeded();
+      const box = await milestone.boundingBox();
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(page.locator('#milestone-popover')).toBeVisible();
+
+      const description = 'Neue Beschreibung für Teams mit mehr Kontext.';
+      await page.locator('#milestone-popover textarea[name=description]').fill(description);
+      await page.locator('#milestone-popover button[type=submit]').click();
+      await expect(page.locator('#milestone-popover')).toHaveCount(0);
+
+      await deliverTeamsNotifications();
+      expect(webhook.requests).toHaveLength(1);
+      const card = webhook.requests[0].json.attachments[0].content;
+      expectTeamsLayout(card, 'API Migration', 'Meilenstein aktualisiert', 'v2 API beta');
+      expect(card.body[3].text).toBe(`Beschreibung geändert:\n\n${description}`);
+      expect(card.body.at(-1).text).toBe('demo');
+    } finally {
+      await webhook.close();
+    }
+  });
+
+  for (const moveVia of ['drag', 'editor']) {
+    test(`Teams milestone move notifications include the supplied reason via ${moveVia}`, async ({ appPage: page }) => {
+      const webhook = await startWebhookServer();
+      try {
+        await configureTeams(page, webhook.url, ['milestone.moved']);
+        await page.goto('/');
+        const milestone = page.locator('.chart-row.proj .milestone').first();
+        const oldDate = await milestone.getAttribute('data-date');
+        const proposed = new Date(`${oldDate}T00:00:00Z`);
+        proposed.setUTCDate(proposed.getUTCDate() + 2);
+        const newDate = proposed.toISOString().slice(0, 10);
+        await milestone.scrollIntoViewIfNeeded();
+        let box = await milestone.boundingBox();
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        const editor = page.locator('#milestone-popover');
+        await editor.locator('input[name=require_move_reason]').check();
+        await editor.locator('button[type=submit]').click();
+        await expect(editor).toHaveCount(0);
+        await expect(milestone).toHaveAttribute('data-requires-move-reason', 'true');
+
+        await milestone.scrollIntoViewIfNeeded();
+        box = await milestone.boundingBox();
+        if (moveVia === 'editor') {
+          await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await editor.locator('input[name=date]').fill(newDate);
+          await editor.locator('button[type=submit]').click();
+        } else {
+          const ppd = parseFloat(await page.locator('#grid-scroll').getAttribute('data-px-per-day'));
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          await page.mouse.down();
+          await page.mouse.move(box.x + box.width / 2 + ppd * 2, box.y + box.height / 2, { steps: 8 });
+          await page.mouse.up();
+        }
+        const dialog = page.locator('#milestone-move-dialog');
+        await expect(dialog).toBeVisible();
+        const reason = 'A customer dependency needs two more days.';
+        await dialog.locator('textarea[name=reason]').fill(reason);
+        await dialog.getByRole('button', { name: 'Move milestone' }).click();
+        await expect(milestone).toHaveAttribute('data-date', newDate);
+
+        await deliverTeamsNotifications();
+        expect(webhook.requests).toHaveLength(1);
+        const card = webhook.requests[0].json.attachments[0].content;
+        expectTeamsLayout(card, 'API Migration', 'Termin verschoben', 'v2 API beta');
+        expect(card.body[3].text).toBe(`Jetzt **${germanDate(newDate)}** — 2 Tage später`);
+        expect(card.body[4]).toMatchObject({ text: `**Grund:** ${reason}`, wrap: true });
+        expect(card.body[5]).toMatchObject({ text: 'demo', size: 'Small', isSubtle: true });
+        expect(card.body).toHaveLength(6);
+      } finally {
+        await webhook.close();
+      }
+    });
+  }
+
+  test('Teams milestone move notifications use the project-first layout and compact German dates', async ({ appPage: page }) => {
+    const webhook = await startWebhookServer();
+    try {
+      await configureTeams(page, webhook.url);
+      await page.goto('/');
+
+      const milestone = page.locator('.chart-row.proj .milestone').first();
+      await milestone.scrollIntoViewIfNeeded();
+      const milestoneId = await milestone.getAttribute('data-milestone-id');
+      const oldDate = await milestone.getAttribute('data-date');
+      const box = await milestone.boundingBox();
+      const ppd = parseFloat(await page.locator('#grid-scroll').evaluate(el => el.dataset.pxPerDay));
+
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + ppd * 2, box.y + box.height / 2, { steps: 8 });
+      await page.mouse.up();
+      await page.locator('#milestone-move-dialog').getByRole('button', { name: 'Move milestone' }).click();
+
+      await page.waitForFunction(
+        ([id, before]) => {
+          const el = document.querySelector(`#ms-${id}`);
+          return el && el.dataset.date !== before;
+        },
+        [milestoneId, oldDate],
+        { timeout: 5000 }
+      );
+
+      await deliverTeamsNotifications();
+      expect(webhook.requests).toHaveLength(1);
+      const newDate = await page.locator(`#ms-${milestoneId}`).getAttribute('data-date');
+      const card = webhook.requests[0].json.attachments[0].content;
+      expectTeamsLayout(card, 'API Migration', 'Termin verschoben', 'v2 API beta');
+      expect(card.body[3].text).toBe(`Jetzt **${germanDate(newDate)}** — 2 Tage später`);
+      expect(card.body[4]).toMatchObject({ text: 'demo', size: 'Small', isSubtle: true });
+      expect(card.body).toHaveLength(5);
+      expect(JSON.stringify(card)).not.toContain('Grund:');
+      expect(JSON.stringify(card)).not.toContain(germanDate(oldDate));
+    } finally {
+      await webhook.close();
+    }
+  });
+
+  test('projects support multiple responsible people who can manage related tasks', async ({ appPage: page }) => {
+    const project = page.locator('.left-cell.proj', { hasText: 'API Migration' });
+    await project.click();
+    const responsible = page.locator('#project-responsible-people');
+    const pills = page.locator('#project-responsible-pills .project-responsible-pill:visible');
+    await expect(responsible).toBeVisible();
+    await expect(responsible.locator('option:not([value=""])')).toHaveCount(3);
+
+    const alexValue = await responsible.locator('option', { hasText: 'Alex Chen' }).getAttribute('value');
+    const rileyValue = await responsible.locator('option', { hasText: 'Riley Wong' }).getAttribute('value');
+    await responsible.selectOption(alexValue);
+    await responsible.selectOption(rileyValue);
+    await expect(pills).toHaveCount(2);
+    await expect(pills).toContainText(['Alex Chen', 'Riley Wong']);
+
+    const removeRiley = page.getByRole('button', { name: 'Remove Riley Wong' });
+    await expect(removeRiley.locator('svg')).toHaveCount(1);
+    await removeRiley.click();
+    await expect(pills).toHaveCount(1);
+    await responsible.selectOption(rileyValue);
+
+    await page.click('#project-popover button[type=submit]');
+    await expect(page.locator('#project-popover')).toHaveCount(0);
+    await expect(project.locator('.project-assignees')).toHaveText('Alex, Riley');
+
+    await project.click();
+    await expect(page.locator('#project-responsible-pills .project-responsible-pill:visible')).toHaveCount(2);
+    await expect(page.locator('#project-responsible-pills')).toContainText('Alex Chen');
+    await expect(page.locator('#project-responsible-pills')).toContainText('Riley Wong');
+
+    await page.locator('.sign-out-btn').click();
+    await page.waitForURL('**/accounts/login/');
+    await page.fill('input[name=username]', 'member1');
+    await page.fill('input[name=password]', 'member1');
+    await page.click('button[type=submit]');
+    await page.waitForURL('/');
+
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
+    // Responsible people manage the project, but only PMs delete it.
+    await expect(page.locator('#project-popover button', { hasText: 'Delete project' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    // Alex is not assigned to this task, but is responsible for its project.
+    await page.locator('.bar', { hasText: 'Cutover and deprecation' }).click({ force: true });
+    await expect(page.locator('#task-popover button[type=submit]')).toBeVisible();
+    await page.fill('#task-popover input[name=title]', 'Cutover managed by project lead');
+    await page.click('#task-popover button[type=submit]');
+    await expect(page.locator('.bar', { hasText: 'Cutover managed by project lead' })).toBeVisible();
+  });
+
+  test('PM can delete a project from the sidebar', async ({ appPage: page }) => {
+    await page.locator('.left-cell.proj', { hasText: 'Infra hardening' }).click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+
+    page.once('dialog', async dialog => {
+      expect(dialog.message()).toContain('Delete project');
+      await dialog.accept();
+    });
+    await page.locator('#project-popover button', { hasText: 'Delete project' }).click();
+
+    await expect(page.locator('#project-popover')).toHaveCount(0);
+    await expect(page.locator('.left-cell.proj')).toHaveCount(2);
+    await expect(page.locator('.left-cell.proj', { hasText: 'Infra hardening' })).toHaveCount(0);
+  });
+
+  test('People page lists seeded team and accepts an Add', async ({ appPage: page }) => {
+    await page.goto('/workspaces/settings/people/');
+    await expect(page.locator('#people-content')).toBeVisible();
+    // Demo seeds Alex / Sam / Riley
+    await expect(page.locator('.person-row')).toHaveCount(3);
+    await page.fill('.add-person-form input[name=name]', 'Jamie Park');
+    await page.click('.add-person-form button[type=submit]');
+    await expect(page.locator('.person-row')).toHaveCount(4);
+  });
+
+  test('People page keeps linked member name fields usable at a narrow viewport', async ({ appPage: page }) => {
+    await page.setViewportSize({ width: 768, height: 800 });
+    await page.goto('/workspaces/settings/people/');
+
+    const alexRow = page.locator('.person-row').filter({ has: page.locator('input[name=name][value="Alex Chen"]') });
+    const nameBox = await alexRow.locator('input[name=name]').boundingBox();
+    const actionsBox = await alexRow.locator('.person-actions').boundingBox();
+    expect(nameBox).not.toBeNull();
+    expect(actionsBox).not.toBeNull();
+    expect(nameBox.width).toBeGreaterThanOrEqual(200);
+    expect(actionsBox.y).toBeGreaterThan(nameBox.y);
+  });
+
+  test('PM can promote and demote a linked workspace member', async ({ appPage: page }) => {
+    await page.goto('/workspaces/settings/people/');
+
+    const alexRow = page.locator('.person-row').filter({ has: page.locator('input[name=name][value="Alex Chen"]') });
+    await expect(alexRow.locator('.person-role')).toHaveText('Member');
+
+    await alexRow.getByRole('button', { name: 'Promote to manager' }).click();
+    await expect(alexRow.locator('.person-role')).toHaveText('Manager');
+    await expect(alexRow.getByRole('button', { name: 'Demote to member' })).toBeVisible();
+
+    await alexRow.getByRole('button', { name: 'Demote to member' }).click();
+    await expect(alexRow.locator('.person-role')).toHaveText('Member');
+    await expect(alexRow.getByRole('button', { name: 'Promote to manager' })).toBeVisible();
+  });
+
+  test('People page aligns the add-team form with editable team rows', async ({ appPage: page }) => {
+    await page.goto('/workspaces/settings/people/');
+
+    const firstTeamInput = page.locator('#teams-list .team-row').first().locator('input[name=name]');
+    const addTeamInput = page.locator('.add-team-form input[name=name]');
+    const firstTeamBox = await firstTeamInput.boundingBox();
+    const addTeamBox = await addTeamInput.boundingBox();
+    expect(firstTeamBox).not.toBeNull();
+    expect(addTeamBox).not.toBeNull();
+    expect(Math.abs(firstTeamBox.x - addTeamBox.x)).toBeLessThanOrEqual(1);
+
+    const rows = page.locator('#teams-list .team-row');
+    const firstRowBox = await rows.nth(0).boundingBox();
+    const secondRowBox = await rows.nth(1).boundingBox();
+    const lastRowBox = await rows.last().boundingBox();
+    const addFormBox = await page.locator('.add-team-form').boundingBox();
+    expect(firstRowBox).not.toBeNull();
+    expect(secondRowBox).not.toBeNull();
+    expect(lastRowBox).not.toBeNull();
+    expect(addFormBox).not.toBeNull();
+    const rowGap = Math.round(secondRowBox.y - firstRowBox.y - firstRowBox.height);
+    const addFormGap = Math.round(addFormBox.y - lastRowBox.y - lastRowBox.height);
+    expect(addFormGap).toBe(rowGap);
+  });
+
+  test('People page keeps add-team choices behind a plus pill popup', async ({ appPage: page }) => {
+    await page.goto('/workspaces/settings/people/');
+
+    const alexRow = page.locator('.person-row').filter({ has: page.locator('input[name=name][value="Alex Chen"]') });
+    await expect(alexRow.locator('.person-team-add-option')).toBeHidden();
+    await expect(alexRow.locator('select[name=team_ids]')).toHaveCount(0);
+    await expect(alexRow.locator('.person-teams-popup summary svg')).toHaveCount(1);
+    await expect(alexRow.locator('.person-teams-popup summary')).toHaveClass(/rounded-full/);
+    await expect(alexRow.locator('.person-teams-popup', { hasText: 'Edit teams' })).toHaveCount(0);
+    await alexRow.locator('.person-teams-popup summary').click();
+    await expect(alexRow.locator('.person-team-add-option')).toHaveText(['Design']);
+  });
+
+  test('People page team popup directly adds available teams only', async ({ appPage: page }) => {
+    await page.goto('/workspaces/settings/people/');
+
+    const alexRow = page.locator('.person-row').filter({ has: page.locator('input[name=name][value="Alex Chen"]') });
+    await expect(alexRow.locator('.team-badge > span')).toHaveText(['Backend', 'Infrastructure']);
+    await alexRow.locator('.person-teams-popup summary').click();
+    const options = alexRow.locator('.person-team-add-option');
+    await expect(options).toHaveText(['Design']);
+    await options.getByText('Design').click();
+    await expect(alexRow.locator('.team-badge > span')).toHaveText(['Backend', 'Design', 'Infrastructure']);
+  });
+
+  test('People page removes a person from a team via the team pill remove button', async ({ appPage: page }) => {
+    await page.goto('/workspaces/settings/people/');
+
+    const alexRow = page.locator('.person-row').filter({ has: page.locator('input[name=name][value="Alex Chen"]') });
+    await expect(alexRow.locator('.team-badge > span')).toHaveText(['Backend', 'Infrastructure']);
+    await expect(alexRow.locator('.team-badge', { hasText: 'Infrastructure' }).locator('.person-team-remove svg')).toHaveCount(1);
+    page.once('dialog', dialog => dialog.accept());
+    await alexRow.locator('.team-badge', { hasText: 'Infrastructure' }).locator('.person-team-remove').click();
+    await expect(alexRow.locator('.team-badge > span')).toHaveText(['Backend']);
+  });
+
+  test('People page manages teams and assigns multiple teams to a person', async ({ appPage: page }) => {
+    await page.goto('/workspaces/settings/people/');
+
+    await expect(page.locator('#teams-list .team-row')).toHaveCount(3);
+    await expect(page.locator('#teams-list input[value="Backend"]')).toHaveCount(1);
+    await expect(page.locator('#teams-list input[value="Infrastructure"]')).toHaveCount(1);
+
+    // Team names are unique within the workspace (case-insensitive).
+    await page.fill('.add-team-form input[name=name]', 'backend');
+    await page.click('.add-team-form button[type=submit]');
+    await expect(page.locator('#teams-list .team-row')).toHaveCount(3);
+
+    await page.fill('.add-team-form input[name=name]', 'QA');
+    await page.click('.add-team-form button[type=submit]');
+    await expect(page.locator('#teams-list .team-row')).toHaveCount(4);
+    await expect(page.locator('.add-team-form input[name=name]')).toHaveValue('');
+
+    const qaInput = page.locator('#teams-list input[value="QA"]');
+    await qaInput.fill('Quality');
+    await qaInput.evaluate(el => el.blur());
+    await expect(page.locator('#teams-list input[value="Quality"]')).toHaveCount(1);
+
+    const alexRow = page.locator('.person-row').filter({ has: page.locator('input[name=name][value="Alex Chen"]') });
+    await alexRow.locator('.person-teams-popup summary').click();
+    await expect(alexRow.locator('.person-team-add-option', { hasText: 'Quality' })).toBeVisible();
+    await alexRow.locator('.person-team-add-option', { hasText: 'Quality' }).click();
+    await expect(alexRow.locator('.team-badge > span')).toHaveText(['Backend', 'Infrastructure', 'Quality']);
+
+    page.once('dialog', dialog => dialog.accept());
+    await page.locator('#teams-list .team-row').filter({ has: page.locator('input[value="Quality"]') })
+      .locator('.team-actions button').click();
+    await expect(page.locator('#teams-list .team-row')).toHaveCount(3);
+    await expect(alexRow.locator('.team-badge > span')).toHaveText(['Backend', 'Infrastructure']);
+  });
+});
+
+
+// =============================================================================
+// Workspace isolation
+// =============================================================================
+test.describe('workspace isolation', () => {
+  test('a second PM sees an empty chart, not the demo data', async ({ page, request }) => {
+    await reset(request);
+
+    // Log in as pm2 — a second user seeded with their own empty workspace
+    await page.goto('/accounts/login/');
+    await page.fill('input[name=username]', 'pm2');
+    await page.fill('input[name=password]', 'pm2');
+    await page.click('button[type=submit]');
+    await page.waitForURL('/');
+
+    // pm2's workspace has no projects, so the chart should be empty
+    await expect(page.locator('.left-cell.proj')).toHaveCount(0);
+    await expect(page.locator('.bar')).toHaveCount(0);
+  });
+
+  test('workload configuration uses one translated Settings heading at the approved viewport', async ({ appPage: page }, testInfo) => {
+    await page.setViewportSize({ width: 1853, height: 1047 });
+    await page.goto('/workspaces/settings/workload/');
+    await expect(page.locator('main h2')).toHaveText(['Settings']);
+    await page.locator('.lang-btn', { hasText: 'DE' }).click();
+    await expect(page.locator('main h2')).toHaveText(['Einstellungen']);
+    const setting = page.locator('[data-workload-setting="workload_enabled"]');
+    await setting.getByRole('switch').check();
+    await expect(setting).toHaveAttribute('data-enabled', 'true');
+    await expect(page.locator('main h2')).toHaveText(['Einstellungen']);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath('approved-workload-settings-1853.png'), animations: 'disabled' });
+    await page.goto('/workspaces/settings/');
+    await expect(page.getByRole('heading', { name: 'Allgemein', exact: true })).toBeVisible();
+  });
+
+  test('workspace settings sub-navigation isolates sections and preserves the selected section', async ({ appPage: page }) => {
+    await page.locator('.ws-settings-link').click();
+    const nav = page.getByRole('navigation', { name: 'Settings sections', exact: true });
+    await expect(nav.getByRole('link', { name: 'General', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('#workspace-settings-name')).toBeVisible();
+    await expect(page.locator('#workspace-workload-settings, #workspace-gitlab-settings, #workspace-roadmap-settings')).toHaveCount(0);
+    await nav.getByRole('link', { name: 'Workload', exact: true }).click();
+    await expect(page).toHaveURL('/workspaces/settings/workload/');
+    await page.getByRole('switch', { name: 'Enable workload reporting', exact: true }).check();
+    await expect(page.locator('[data-workload-setting="workload_enabled"]')).toHaveAttribute('data-enabled', 'true');
+    await page.reload();
+    await expect(nav.getByRole('link', { name: 'Workload', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('switch', { name: 'Enable workload reporting', exact: true })).toBeChecked();
+    await expect(page.locator('#workspace-settings-name, #workspace-gitlab-settings, #workspace-roadmap-settings')).toHaveCount(0);
+    await nav.getByRole('link', { name: 'Integrations', exact: true }).click();
+    await expect(page).toHaveURL('/workspaces/settings/integrations/');
+    await expect(page.locator('#workspace-gitlab-settings')).toBeVisible();
+    await page.getByLabel('GitLab instance URL').fill('http://example.com');
+    await page.getByRole('button', { name: 'Save GitLab connection', exact: true }).click();
+    await expect(nav.getByRole('link', { name: 'Integrations', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('#workspace-gitlab-settings')).toContainText('Enter an HTTPS GitLab origin');
+    await expect(page.locator('#workspace-settings-name, #workspace-workload-settings, #workspace-roadmap-settings')).toHaveCount(0);
+    await nav.getByRole('link', { name: 'Roadmap', exact: true }).click();
+    await expect(page).toHaveURL('/workspaces/settings/sharing/');
+    await page.getByRole('button', { name: 'Enable public roadmap', exact: true }).click();
+    await expect(page).toHaveURL('/workspaces/settings/sharing/');
+    await expect(nav.getByRole('link', { name: 'Roadmap', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('#public-roadmap-link')).toBeVisible();
+    await nav.getByRole('link', { name: 'General', exact: true }).click();
+    await page.locator('main').getByLabel('Workspace name', { exact: true }).fill('Focused settings');
+    await page.locator('main').getByRole('button', { name: 'Rename', exact: true }).click();
+    await expect(page).toHaveURL('/workspaces/settings/');
+    await expect(page.locator('main').getByLabel('Workspace name', { exact: true })).toHaveValue('Focused settings');
+  });
+
+  test('Teams notifications has its own workspace settings tab instead of a sidebar entry', async ({ appPage: page }) => {
+    await page.getByRole('button', { name: 'DE', exact: true }).click();
+    const sidebar = page.locator('.drawer-side');
+    await expect(sidebar.getByRole('link', { name: 'Teams-Benachrichtigungen', exact: true })).toHaveCount(0);
+    await sidebar.locator('.ws-settings-link').click();
+    const teamsTab = page.locator('main nav').getByRole('link', { name: 'Teams-Benachrichtigungen', exact: true });
+    await expect(page.locator('#teams-workspace-form')).toHaveCount(0);
+    await teamsTab.click();
+    await expect(page).toHaveURL('/workspaces/settings/teams/');
+    await expect(teamsTab).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('heading', { name: 'Teams-Benachrichtigungen', exact: true })).toBeVisible();
+    await expect(page.locator('#teams-workspace-form')).toBeVisible();
+    await expect(page.locator('#workspace-settings-name, #workspace-workload-settings, #workspace-gitlab-settings, #workspace-roadmap-settings')).toHaveCount(0);
+    await page.goto('/workspaces/teams/');
+    await expect(page).toHaveURL('/workspaces/settings/teams/');
+    await expect(teamsTab).toHaveAttribute('aria-current', 'page');
+  });
+
+  test('workspace settings mobile selector navigates to bookmarkable sections', async ({ appPage: page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/workspaces/settings/');
+    const selector = page.getByLabel('Settings section', { exact: true });
+    await expect(selector).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Settings sections', exact: true })).not.toBeVisible();
+    for (const section of ['workload', 'integrations', 'teams', 'sharing']) {
+      await selector.selectOption(`/workspaces/settings/${section}/`);
+      await expect(page).toHaveURL(`/workspaces/settings/${section}/`);
+      await page.reload();
+      await expect(selector).toHaveValue(`/workspaces/settings/${section}/`);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    }
+    await page.goBack();
+    await expect(selector).toHaveValue('/workspaces/settings/teams/');
+  });
+
+  test('workspace settings are reachable from the name cog and gate workload configuration', async ({ appPage: page }) => {
+    const cog = page.locator('.sidebar-workspace-display').getByRole('link', { name: 'Workspace settings', exact: true });
+    await expect(cog).toBeVisible();
+    await expect(cog).toHaveAttribute('href', '/workspaces/settings/');
+    await cog.click();
+    await expect(page).toHaveURL(/\/workspaces\/settings\/$/);
+    await expect(page.getByRole('heading', { name: 'Workspace settings', exact: true })).toBeVisible();
+    await page.locator('main').getByLabel('Workspace name', { exact: true }).fill('Planning');
+    await page.locator('main').getByRole('button', { name: 'Rename', exact: true }).click();
+    await expect(page).toHaveURL(/\/workspaces\/settings\/$/);
+    await expect(page.locator('#workspace-name')).toHaveText('Planning');
+    await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Workload', exact: true }).click();
+    const enabled = page.getByRole('switch', { name: 'Enable workload reporting', exact: true });
+    const categories = page.getByRole('table', { name: 'Categories', exact: true });
+    await expect(enabled).not.toBeChecked();
+    await expect(categories).toHaveCount(0);
+    await expect(page.getByLabel('Include members by default', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('table', { name: 'Participation overrides', exact: true })).toHaveCount(0);
+    await expect(page.locator('.drawer-side .menu a[href="/workspaces/workload/"]')).toHaveCount(0);
+    let navigations = 0;
+    page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
+    await enabled.check();
+    await expect(page.locator('[data-workload-setting="workload_enabled"]')).toHaveAttribute('data-enabled', 'true');
+    await expect(categories.locator('tbody tr')).toHaveCount(3);
+    await expect(page.getByLabel('Include members by default', { exact: true })).toBeChecked();
+    await expect(page.getByRole('table', { name: 'Participation overrides', exact: true })).toBeVisible();
+    await categories.locator('tbody tr').first().getByLabel('Category name', { exact: true }).fill('Operations');
+    await categories.locator('tbody tr').first().getByLabel('Category name', { exact: true }).press('Tab');
+    await expect(categories.locator('tbody tr').first()).toHaveAttribute('data-name', 'Operations');
+    await enabled.uncheck();
+    await expect(categories).toHaveCount(0);
+    await expect(page.getByLabel('Include PMs by default', { exact: true })).toHaveCount(0);
+    await enabled.check();
+    await expect(categories.locator('tbody tr')).toHaveCount(3);
+    await expect(categories.locator('tbody tr').first().getByLabel('Category name', { exact: true })).toHaveValue('Operations');
+    expect(navigations).toBe(0);
+    await page.reload();
+    await expect(enabled).toBeChecked();
+    await expect(categories.locator('tbody tr')).toHaveCount(3);
+  });
+
+  test('workspace settings configure the public roadmap and keep changes on the settings page', async ({ appPage: page, request }) => {
+    await page.locator('.sidebar-workspace-display').getByRole('link', { name: 'Workspace settings', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Roadmap', exact: true }).click();
+    await page.getByRole('button', { name: 'Enable public roadmap', exact: true }).click();
+    await expect(page).toHaveURL(/\/workspaces\/settings\/sharing\/$/);
+    await page.getByLabel('Public roadmap title', { exact: true }).fill('Product roadmap');
+    await page.getByLabel('Public roadmap description', { exact: true }).fill('Upcoming releases');
+    await page.locator('#workspace-roadmap-settings').getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page).toHaveURL(/\/workspaces\/settings\/sharing\/$/);
+    await expect(page.getByLabel('Public roadmap title', { exact: true })).toHaveValue('Product roadmap');
+    const oldHref = await page.locator('#public-roadmap-link').getAttribute('href');
+    const roadmap = await request.get(oldHref);
+    expect(roadmap.status()).toBe(200);
+    expect(await roadmap.text()).toContain('Upcoming releases');
+    await page.getByRole('button', { name: 'Regenerate public link', exact: true }).click();
+    await expect(page).toHaveURL(/\/workspaces\/settings\/sharing\/$/);
+    const newHref = await page.locator('#public-roadmap-link').getAttribute('href');
+    expect(newHref).not.toBe(oldHref);
+    expect((await request.get(oldHref)).status()).toBe(404);
+    expect((await request.get(newHref)).status()).toBe(200);
+    await page.getByRole('button', { name: 'Disable public roadmap', exact: true }).click();
+    await expect(page).toHaveURL(/\/workspaces\/settings\/sharing\/$/);
+    await expect(page.getByLabel('Public roadmap title', { exact: true })).toHaveCount(0);
+    expect((await request.get(newHref)).status()).toBe(404);
+    await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Workload', exact: true }).click();
+    await expect(page.getByLabel('Enable workload reporting', { exact: true })).not.toBeChecked();
+  });
+
+  test('workspace settings are PM-only and scoped to the active workspace', async ({ appPage: page }) => {
+    await createWorkspace(page, 'Settings sandbox');
+    await page.goto('/workspaces/settings/workload/');
+    await page.getByLabel('Enable workload reporting', { exact: true }).check();
+    await expect(page.locator('[data-workload-setting="workload_enabled"]')).toHaveAttribute('data-enabled', 'true');
+    await page.goto('/workspaces/settings/');
+    const optionalReasons = page.getByLabel('Offer a reason when moving milestones', { exact: true });
+    await optionalReasons.uncheck();
+    await page.locator('#workspace-milestone-settings button[type=submit]').click();
+    await expect(optionalReasons).not.toBeChecked();
+    await page.locator('.ws-chevron-btn').click();
+    await page.locator('#workspace-menu .workspace-item', { hasText: "demo's workspace" }).click();
+    await page.waitForURL('/');
+    await page.goto('/workspaces/settings/workload/');
+    await expect(page.getByLabel('Enable workload reporting', { exact: true })).not.toBeChecked();
+    await expect(page.getByRole('table', { name: 'Categories', exact: true })).toHaveCount(0);
+    await page.goto('/workspaces/settings/');
+    await expect(optionalReasons).toBeChecked();
+    await signInAs(page, 'member1');
+    await expect(page.getByRole('link', { name: 'Workspace settings', exact: true })).toHaveCount(0);
+    expect(await postForm(page, '/workspaces/settings/', { prompt_milestone_move_reason: 'on' })).toBe(403);
+    for (const section of ['', 'workload/', 'integrations/', 'sharing/']) {
+      expect((await page.goto('/workspaces/settings/' + section)).status()).toBe(403);
+    }
+  });
+
+  test('topbar shows the current workspace name', async ({ appPage: page }) => {
+    await expect(page.locator('#workspace-name')).toHaveText("demo's workspace");
+  });
+
+  test('user in two workspaces can switch between them', async ({ page, request }) => {
+    await reset(request);
+
+    // member1 is in demo's workspace. Add member1 to pm2's workspace too
+    // by using the seeded multi-workspace user "multi1"
+    await page.goto('/accounts/login/');
+    await page.fill('input[name=username]', 'multi1');
+    await page.fill('input[name=password]', 'multi1');
+    await page.click('button[type=submit]');
+    await page.waitForURL('/');
+
+    // Should see demo's workspace data (auto-selected as first)
+    await expect(page.locator('#workspace-name')).toBeVisible();
+
+    // Open workspace switcher and pick the other workspace
+    await page.locator('.ws-chevron-btn').click();
+    await expect(page.locator('#workspace-menu')).toBeVisible();
+    // Two workspaces listed (excluding the create button)
+    await expect(page.locator('#workspace-menu .workspace-item')).toHaveCount(2);
+
+    // Click the second workspace (pm2's)
+    await page.locator('#workspace-menu .workspace-item', { hasText: "pm2's workspace" }).click();
+    await page.waitForURL('/');
+    // Chart should now be empty (pm2's workspace has no projects)
+    await expect(page.locator('.left-cell.proj')).toHaveCount(0);
+    await expect(page.locator('#workspace-name')).toHaveText("pm2's workspace");
+  });
+
+  test('user can create a new workspace in a modal from the switcher', async ({ appPage: page }) => {
+    const switcher = page.getByRole('button', { name: 'Switch workspace', exact: true });
+    const menu = page.locator('#workspace-menu');
+    await switcher.click();
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole('link', { name: 'Workspace settings', exact: true })).toHaveCount(0);
+    await expect(menu.getByRole('button', { name: 'Rename', exact: true })).toHaveCount(0);
+    await expect(menu.getByRole('textbox')).toHaveCount(0);
+
+    const dialog = page.getByRole('dialog', { name: 'Create new workspace', exact: true });
+    await menu.getByRole('button', { name: 'Create new workspace', exact: true }).click();
+    await expect(dialog).toBeVisible();
+    await expect(menu).toBeHidden();
+    const name = dialog.getByLabel('Workspace name', { exact: true });
+    await expect(name).toBeFocused();
+    await name.fill('Discarded draft');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(switcher).toBeFocused();
+    await expect(page.locator('#workspace-name')).toHaveText("demo's workspace");
+
+    await openWorkspaceCreation(page);
+    await expect(name).toHaveValue('');
+    await name.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(switcher).toBeFocused();
+
+    await openWorkspaceCreation(page);
+    await name.fill('Side project');
+    await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(page.locator('#workspace-name')).toHaveText('Side project');
+    await expect(page.locator('.left-cell.proj')).toHaveCount(0);
+  });
+
+  test('PM can enable and revoke a public roadmap generated from milestones', async ({ appPage: page, request }) => {
+    await page.goto('/workspaces/settings/sharing/');
+    await expect(page.locator('#public-roadmap-link')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Enable public roadmap' }).click();
+    await page.waitForURL('/workspaces/settings/sharing/');
+
+    const href = await page.locator('#public-roadmap-link').getAttribute('href');
+    expect(href).toMatch(/^\/roadmap\/[\w-]+\/$/);
+
+    const publicResponse = await request.get(href);
+    expect(publicResponse.status()).toBe(200);
+    const body = await publicResponse.text();
+    expect(body).toContain('demo&#x27;s workspace Roadmap');
+    expect(body).toContain('API Migration');
+    expect(body).toContain('v2 API beta');
+    expect(body).toContain('Soft launch');
+    expect(body).toContain('in 3 weeks');
+    expect(body).not.toContain('Migrate /users endpoints');
+    expect(body).not.toContain('Alex Chen');
+
+    await page.getByRole('button', { name: 'Disable public roadmap' }).click();
+    await page.waitForURL('/workspaces/settings/sharing/');
+    const revoked = await request.get(href);
+    expect(revoked.status()).toBe(404);
+  });
+
+  test('public roadmap shows project responsible people inline and in drawers but not task assignees', async ({ appPage: page, browser }) => {
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
+    const responsible = page.locator('#project-responsible-people');
+    for (const name of ['Alex Chen', 'Riley Wong']) {
+      const id = await responsible.locator('option', { hasText: name }).getAttribute('value');
+      await responsible.selectOption(id);
+    }
+    await page.locator('#project-popover button[type=submit]').click();
+    await expect(page.locator('#project-popover')).toHaveCount(0);
+    const href = await enableRoadmap(page);
+    const context = await browser.newContext();
+    const visitor = await context.newPage();
+    try {
+      for (const width of [1280, 390]) {
+        await visitor.setViewportSize({ width, height: 844 });
+        await visitor.goto(href);
+        const project = visitor.locator('.roadmap-project-label').filter({ hasText: 'API Migration' });
+        const summary = project.locator('[data-project-responsible-summary]');
+        await expect(summary).toBeVisible();
+        await expect(summary).toHaveText('Alex, Riley');
+        await expect(summary).toHaveAttribute('title', 'Alex Chen, Riley Wong');
+        await expect(project).not.toContainText('Sam');
+        const unassignedProject = visitor.locator('.roadmap-project-label').filter({ hasText: 'Infra hardening' });
+        await expect(unassignedProject.locator('[data-project-responsible-summary]')).toHaveCount(0);
+        await project.getByRole('button', { name: 'API Migration', exact: true }).click();
+        const drawer = visitor.locator('#drawer');
+        await expect(drawer.getByRole('heading', { name: 'Responsible people', exact: true })).toBeVisible();
+        await expect(drawer.locator('[data-project-responsible]')).toHaveText(['Alex Chen', 'Riley Wong']);
+        await expect(drawer).not.toContainText('Sam Patel');
+        await expect(drawer).not.toContainText('Cutover and deprecation');
+        await expect(drawer.locator('input, select, textarea, form, [data-person-id]')).toHaveCount(0);
+        await visitor.keyboard.press('Escape');
+        await visitor.locator('.roadmap-project-label').getByRole('button', { name: 'Infra hardening', exact: true }).click();
+        await expect(drawer).toContainText('Nobody assigned');
+        await expect(drawer).not.toContainText('Alex Chen');
+        await visitor.keyboard.press('Escape');
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('public roadmap opens project descriptions from compact clickable project names', async ({ appPage: page, browser }) => {
+    const projects = await page.locator('.left-cell.proj').evaluateAll(elements => elements.map(el => el.dataset.projectId));
+    const description = ['Project overview', ...Array.from({ length: 30 }, (_, i) => `Detailed project context ${i + 1}.`), 'End of full project description.'].join('\n');
+    expect(await postForm(page, `/projects/${projects[0]}/update/`, { description })).toBe(200);
+    expect(await postForm(page, `/projects/${projects[1]}/update/`, { description: 'Short summary.' })).toBe(200);
+    expect(await postForm(page, `/projects/${projects[2]}/update/`, { description: '' })).toBe(200);
+    const href = await enableRoadmap(page);
+    const context = await browser.newContext();
+    const visitor = await context.newPage();
+    try {
+      for (const width of [1280, 390]) {
+        await visitor.setViewportSize({ width, height: 844 });
+        await visitor.goto(href);
+        const project = visitor.locator('.roadmap-project-label').first();
+        await expect(visitor.locator('[data-project-description-preview]')).toHaveCount(0);
+        await expect(visitor.getByRole('button', { name: /Read more/ })).toHaveCount(0);
+        await expect(project.locator('p')).toHaveCount(0);
+        await expect(project).not.toContainText('Project overview');
+        const projectName = project.getByRole('button', { name: 'API Migration', exact: true });
+        await expect(projectName).toBeVisible();
+        const rowHeight = (await project.boundingBox()).height;
+        expect(rowHeight).toBeLessThan(120);
+        await projectName.focus();
+        await visitor.keyboard.press('Enter');
+        const drawer = visitor.locator('#drawer');
+        await expect(drawer.getByRole('heading', { name: 'API Migration', exact: true })).toBeVisible();
+        await expect(drawer).toContainText('End of full project description.');
+        await expect(drawer.locator('p')).toHaveText(description);
+        await expect(drawer.locator('form, input, textarea, select')).toHaveCount(0);
+        await expect(projectName).toHaveAttribute('aria-expanded', 'true');
+        await expect(drawer.getByRole('button', { name: 'Close', exact: true })).toBeFocused();
+        expect((await project.boundingBox()).height).toBe(rowHeight);
+        await visitor.keyboard.press('Escape');
+        await expect(drawer).not.toBeVisible();
+        await expect(projectName).toBeFocused();
+        await expect(projectName).toHaveAttribute('aria-expanded', 'false');
+        await projectName.click();
+        await drawer.getByRole('button', { name: 'Close', exact: true }).click();
+        await expect(drawer).not.toBeVisible();
+        await expect(projectName).toBeFocused();
+        for (const [index, text] of [[1, 'Short summary.'], [2, 'No description yet.']]) {
+          await visitor.locator('.roadmap-project-label').nth(index).locator('[data-roadmap-project]').click();
+          await expect(drawer.locator('p')).toHaveText(text);
+          await visitor.keyboard.press('Escape');
+        }
+        // Sharing the drawer must not leak project content into milestone details.
+        const milestone = visitor.getByRole('button', { name: /v2 API beta/ });
+        await milestone.scrollIntoViewIfNeeded();
+        await milestone.click();
+        await expect(drawer.getByRole('heading', { name: 'v2 API beta', exact: true })).toBeVisible();
+        await expect(drawer).not.toContainText('End of full project description.');
+        await visitor.keyboard.press('Escape');
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('public roadmap initially scrolls around today regardless of milestone dates', async ({ appPage: page, browser }) => {
+    const ids = await page.locator('.milestone').evaluateAll(elements => elements.map(el => el.dataset.milestoneId));
+    const past = new Date();
+    past.setUTCDate(past.getUTCDate() - 90);
+    const href = await enableRoadmap(page);
+    const context = await browser.newContext();
+    const visitor = await context.newPage();
+    try {
+      for (const state of ['future-only', 'mixed', 'past-only', 'empty']) {
+        if (state === 'mixed') {
+          expect(await postForm(page, `/milestones/${ids[0]}/update/`, { task_id: '0' })).toBe(200);
+          expect(await postForm(page, `/milestones/${ids[0]}/update/`, { date: past.toISOString().slice(0, 10) })).toBe(200);
+        }
+        if (state === 'past-only') expect(await postForm(page, `/milestones/${ids[1]}/delete/`, {})).toBe(200);
+        if (state === 'empty') expect(await postForm(page, `/milestones/${ids[0]}/delete/`, {})).toBe(200);
+        for (const width of [1280, 390]) {
+          await visitor.setViewportSize({ width, height: 844 });
+          await visitor.goto(href);
+          const chart = visitor.locator('[data-roadmap-chart]');
+          await expect(chart).toBeVisible();
+          const position = await chart.evaluate(el => {
+            const label = el.querySelector('.roadmap-project-label').getBoundingClientRect();
+            const today = el.querySelector('.roadmap-today-line');
+            const available = el.clientWidth - label.width;
+            const expected = Math.max(0, Math.min(el.scrollWidth - el.clientWidth, today.offsetLeft - available / 2));
+            return { actual: el.scrollLeft, expected, todayX: today.getBoundingClientRect().left,
+              left: label.right, right: el.getBoundingClientRect().right };
+          });
+          expect(Math.abs(position.actual - position.expected), `${state} at ${width}px`).toBeLessThanOrEqual(1);
+          expect(position.todayX).toBeGreaterThan(position.left);
+          expect(position.todayX).toBeLessThan(position.right);
+        }
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('public roadmap includes past standalone and task-linked milestones within the timeline', async ({ appPage: page, browser }) => {
+    const spike = page.locator('.bar', { hasText: 'Spike on auth changes' });
+    const taskId = await spike.getAttribute('data-task-id');
+    const linkedDate = await spike.getAttribute('data-end');
+    const linkedId = await page.locator('.milestone[data-title="v2 API beta"]').getAttribute('data-milestone-id');
+    const futureId = await page.locator('.milestone[data-title="Soft launch"]').getAttribute('data-milestone-id');
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'Infra hardening' }).getAttribute('data-project-id');
+    const past = new Date(`${linkedDate}T12:00:00Z`);
+    past.setUTCDate(past.getUTCDate() - 90);
+    const pastDate = past.toISOString().slice(0, 10);
+    expect(await postForm(page, `/milestones/${linkedId}/update/`, { task_id: '0', title: 'Past linked checkpoint' })).toBe(200);
+    expect(await postForm(page, `/milestones/${linkedId}/update/`, { date: linkedDate, task_id: taskId })).toBe(200);
+    expect(await postForm(page, `/projects/${projectId}/milestones/`, { date: pastDate })).toBe(200);
+    await page.reload();
+    await expect(page.locator(`#ms-${linkedId}`)).toHaveAttribute('data-date', linkedDate);
+    await expect(page.locator(`#ms-${linkedId}`)).toHaveAttribute('data-task-id', taskId);
+    const standaloneId = await page.locator('.milestone[data-title="New milestone"]').getAttribute('data-milestone-id');
+    expect(await postForm(page, `/milestones/${standaloneId}/update/`, {
+      title: 'Already shipped checkpoint', description: 'Historical release details.',
+    })).toBe(200);
+    const href = await enableRoadmap(page);
+    const context = await browser.newContext();
+    const visitor = await context.newPage();
+    try {
+      for (const pastOnly of [false, true]) {
+        if (pastOnly) expect(await postForm(page, `/milestones/${futureId}/delete/`, {})).toBe(200);
+        for (const width of [1280, 390]) {
+          await visitor.setViewportSize({ width, height: 844 });
+          await visitor.goto(href);
+          const markers = visitor.locator('[data-roadmap-milestone]');
+          await expect(markers).toHaveCount(pastOnly ? 2 : 3);
+          await expect(visitor.getByRole('heading', { name: 'No public milestones yet', exact: true })).toHaveCount(0);
+          const linked = visitor.getByRole('button', { name: /Past linked checkpoint/ });
+          await expect(linked).toHaveAttribute('data-date', linkedDate);
+          await expect(linked).toHaveAttribute('title', /2 days ago/);
+          const historical = visitor.getByRole('button', { name: /Already shipped checkpoint/ });
+          await expect(historical).toHaveAttribute('data-date', pastDate);
+          // Historical markers must lie inside the scrollable track, not at
+          // negative coordinates hidden behind the sticky project labels.
+          expect(await markers.evaluateAll(elements => elements.every(el =>
+            el.offsetLeft >= 12 && el.offsetLeft + el.offsetWidth <= el.parentElement.clientWidth
+          ))).toBe(true);
+          await historical.scrollIntoViewIfNeeded();
+          await historical.click();
+          const drawer = visitor.locator('#drawer');
+          await expect(drawer.getByRole('heading', { name: 'Already shipped checkpoint', exact: true })).toBeVisible();
+          await expect(drawer).toContainText('Historical release details.');
+          await expect(drawer.locator('form, input, textarea, select')).toHaveCount(0);
+          await visitor.keyboard.press('Escape');
+          await linked.scrollIntoViewIfNeeded();
+          await linked.click();
+          await expect(drawer.getByRole('heading', { name: 'Past linked checkpoint', exact: true })).toBeVisible();
+          await visitor.keyboard.press('Escape');
+        }
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('public roadmap shows a milestone-only project timeline with read-only details', async ({ appPage: page, browser }) => {
+    const href = await enableRoadmap(page);
+    const context = await browser.newContext();
+    const visitor = await context.newPage();
+    try {
+      await visitor.goto(href);
+      await expect(visitor.locator('[data-roadmap-chart]')).toBeVisible();
+      await expect(visitor.locator('[data-roadmap-project-row]')).toHaveCount(3);
+      await expect(visitor.locator('[data-roadmap-milestone]')).toHaveCount(2);
+      await expect(visitor.locator('.axis-day.today')).toHaveCount(1);
+      await expect(visitor.locator('.bar, [data-task-id], [data-creation-type]')).toHaveCount(0);
+      const milestone = visitor.getByRole('button', { name: /v2 API beta/ });
+      await milestone.scrollIntoViewIfNeeded();
+      await milestone.click();
+      const drawer = visitor.locator('#drawer');
+      await expect(drawer).toBeVisible();
+      await expect(drawer.getByRole('heading', { name: 'v2 API beta' })).toBeVisible();
+      await expect(drawer).toContainText('v2 API beta readiness checkpoint.');
+      await expect(drawer.locator('input, textarea, select, form')).toHaveCount(0);
+      await expect(drawer.getByRole('heading', { name: 'History', exact: true })).toBeVisible();
+      await expect(drawer.locator('[data-milestone-history]')).toContainText('No activity yet.');
+      await expect(drawer).not.toContainText('Alex Chen');
+      await visitor.keyboard.press('Escape');
+      await expect(drawer).not.toBeVisible();
+      await milestone.focus();
+      await visitor.keyboard.press('Enter');
+      await expect(drawer).toBeVisible();
+      await drawer.getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(drawer).not.toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('public milestone sidebar shows ordered history and movement reasons without private task details', async ({ appPage: page, browser }) => {
+    const milestone = page.locator('.milestone[data-task-id]').first();
+    const id = await milestone.getAttribute('data-milestone-id');
+    const before = await milestone.getAttribute('data-date');
+    const next = new Date(before);
+    next.setUTCDate(next.getUTCDate() + 3);
+    const after = next.toISOString().slice(0, 10);
+    expect(await postForm(page, `/milestones/${id}/move/`, { date: after, reason: 'Waiting for partner approval' })).toBe(200);
+    // Disconnecting also records the private linked-task title in the audit log.
+    expect(await postForm(page, `/milestones/${id}/update/`, {
+      title: 'Public beta checkpoint', description: 'Updated public description.', task_id: '0', require_move_reason: 'on',
+    })).toBe(200);
+    const href = await enableRoadmap(page);
+    const context = await browser.newContext();
+    const visitor = await context.newPage();
+    try {
+      for (const width of [1280, 390]) {
+        await visitor.setViewportSize({ width, height: 844 });
+        await visitor.goto(href);
+        const marker = visitor.getByRole('button', { name: /Public beta checkpoint/ });
+        await marker.scrollIntoViewIfNeeded();
+        await marker.click();
+        const history = visitor.locator('#drawer [data-milestone-history]');
+        await expect(history).toBeVisible();
+        await expect(history.locator('li[data-action]')).toHaveCount(2);
+        await expect(history.locator('li[data-action]').first()).toHaveAttribute('data-action', 'milestone.updated');
+        await expect(history.locator('li[data-action]').last()).toHaveAttribute('data-action', 'milestone.moved');
+        await expect(history).toContainText('v2 API beta → Public beta checkpoint');
+        await expect(history).toContainText('Description');
+        await expect(history).toContainText('Waiting for partner approval');
+        await expect(history).toContainText(`${germanNumericDate(before)} → ${germanNumericDate(after)}`);
+        await expect(history.locator('time')).toHaveCount(2);
+        await expect(history.locator('time').first()).toHaveText(/\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}/);
+        await expect(marker).toHaveAttribute('data-date', after);
+        await expect(marker).toHaveAttribute('title', new RegExp(germanNumericDate(after).replaceAll('.', '\\.')));
+        await expect(history).not.toContainText('Cutover and deprecation');
+        await expect(history).not.toContainText('Require move reason');
+        await expect(history).not.toContainText('demo');
+        await expect(visitor.locator('#drawer input, #drawer textarea, #drawer select, #drawer form')).toHaveCount(0);
+        await visitor.keyboard.press('Escape');
+        const other = visitor.getByRole('button', { name: /Soft launch/ });
+        await other.scrollIntoViewIfNeeded();
+        await other.click();
+        await expect(history).toContainText('No activity yet.');
+        await expect(history).not.toContainText('Waiting for partner approval');
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('public milestone history includes task-driven date changes', async ({ appPage: page, browser }) => {
+    const milestone = page.locator('.milestone[data-task-id]').first();
+    const taskId = await milestone.getAttribute('data-task-id');
+    const before = await milestone.getAttribute('data-date');
+    const next = new Date(before);
+    next.setUTCDate(next.getUTCDate() + 5);
+    const after = next.toISOString().slice(0, 10);
+    expect(await postForm(page, `/tasks/${taskId}/resize/end/`, { end: after })).toBe(200);
+    const href = await enableRoadmap(page);
+    const context = await browser.newContext();
+    const visitor = await context.newPage();
+    try {
+      await visitor.goto(href);
+      const marker = visitor.getByRole('button', { name: /v2 API beta/ });
+      await marker.scrollIntoViewIfNeeded();
+      await marker.click();
+      const history = visitor.locator('#drawer [data-milestone-history]');
+      await expect(history).toContainText(`${germanNumericDate(before)} → ${germanNumericDate(after)}`);
+      await expect(history.locator('[data-action="milestone.moved"]')).toHaveCount(1);
+      await expect(history).not.toContainText('Cutover and deprecation');
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('milestone sidebar shows its own history including movement reasons', async ({ appPage: page }) => {
+    const milestone = page.locator('.milestone').first();
+    const id = await milestone.getAttribute('data-milestone-id');
+    const before = await milestone.getAttribute('data-date');
+    const next = new Date(before);
+    next.setDate(next.getDate() + 3);
+    const after = next.toISOString().slice(0, 10);
+    expect(await postForm(page, `/milestones/${id}/move/`, { date: after, reason: 'Waiting for partner approval' })).toBe(200);
+    await page.reload();
+    await page.locator(`#ms-${id}`).scrollIntoViewIfNeeded();
+    await page.locator(`#ms-${id}`).click();
+    const history = page.locator('[data-milestone-history]');
+    await expect(history).toBeVisible();
+    await expect(history).toContainText('Waiting for partner approval');
+    await expect(history.locator('[data-action="milestone.moved"]')).toHaveCount(1);
+    await expect(history).toContainText(`${germanNumericDate(before)} → ${germanNumericDate(after)}`);
+    await expect(history).toContainText('demo');
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    const other = page.locator(`.milestone:not(#ms-${id})`).first();
+    await other.scrollIntoViewIfNeeded();
+    await other.click();
+    await expect(page.locator('[data-milestone-history]')).not.toContainText('Waiting for partner approval');
+  });
+
+  test('milestone history records date changes driven by its linked task', async ({ appPage: page }) => {
+    const milestone = page.locator('.milestone[data-task-id]').first();
+    const id = await milestone.getAttribute('data-milestone-id');
+    const taskId = await milestone.getAttribute('data-task-id');
+    const before = await milestone.getAttribute('data-date');
+    const next = new Date(before);
+    next.setDate(next.getDate() + 5);
+    const after = next.toISOString().slice(0, 10);
+    expect(await postForm(page, `/tasks/${taskId}/resize/end/`, { end: after })).toBe(200);
+    await page.reload();
+    await expect(page.locator(`#ms-${id}`)).toHaveAttribute('data-date', after);
+    await page.locator(`#ms-${id}`).scrollIntoViewIfNeeded();
+    await page.locator(`#ms-${id}`).click();
+    await expect(page.locator('[data-milestone-history]')).toContainText(`${germanNumericDate(before)} → ${germanNumericDate(after)}`);
+    await expect(page.locator('[data-milestone-history]')).toContainText('demo');
+    await expect(page.locator('[data-milestone-history] [data-action="milestone.moved"]')).toHaveCount(1);
+  });
+
+  test('dragging empty roadmap timeline space pans dates and the page with grab cursors', async ({ appPage: page }) => {
+    // Ensure page overflow independently of the compact description-free rows.
+    for (let i = 0; i < 4; i++) {
+      await page.locator('.add-project-row').last().click();
+      await expect(page.locator('.left-cell.proj')).toHaveCount(4 + i);
+      const projectId = await page.locator('.left-cell.proj').last().getAttribute('data-project-id');
+      expect(await postForm(page, `/projects/${projectId}/update/`, { name: `Extra project ${i + 1}`, public_roadmap_visible: 'true' })).toBe(200);
+    }
+    const href = await enableRoadmap(page);
+
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 360 });
+      await page.goto(href);
+      const chart = page.locator('[data-roadmap-chart]');
+      const track = chart.locator('.roadmap-project-track').first();
+      await expect(track).toHaveCSS('cursor', 'grab');
+      const start = await chart.evaluate(el => {
+        el.scrollLeft = 100;
+        window.scrollTo(0, 180);
+        return { left: el.scrollLeft, top: window.scrollY };
+      });
+      const box = await track.boundingBox();
+      const x = width - 70;
+      const y = Math.min(320, box.y + 60);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await expect(track).toHaveCSS('cursor', 'grabbing');
+      await page.mouse.move(x - 80, y - 60, { steps: 8 });
+      await expect.poll(() => chart.evaluate(el => el.scrollLeft)).toBe(start.left + 80);
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(start.top + 60);
+      expect(await chart.evaluate(el => el.scrollTop)).toBe(0);
+      await page.mouse.up();
+      await expect(track).toHaveCSS('cursor', 'grab');
+      // An interrupted drag must not leave a grabbing cursor or active listeners.
+      await page.mouse.down();
+      await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+      await expect(track).toHaveCSS('cursor', 'grab');
+      await page.mouse.up();
+    }
+  });
+
+  test('public roadmap scrolls vertically with the page instead of inside the timeline', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj').first().getAttribute('data-project-id');
+    expect(await postForm(page, `/projects/${projectId}/update/`, {
+      description: Array.from({ length: 24 }, (_, i) => `Project detail ${i + 1}`).join('\n'),
+    })).toBe(200);
+    const href = await enableRoadmap(page);
+
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 360 });
+      await page.goto(href);
+      const chart = page.locator('[data-roadmap-chart]');
+      await expect(chart).toBeVisible();
+      // The chart expands to its content rather than capping its height.
+      await expect.poll(() => chart.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+      const box = await chart.boundingBox();
+      await page.mouse.move(width - 40, box.y + 80);
+      await page.mouse.wheel(0, 300);
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      expect(await chart.evaluate(el => el.scrollTop)).toBe(0);
+      // Only the wide date axis retains its own scrolling.
+      await chart.evaluate(el => { el.scrollLeft = 100; });
+      expect(await chart.evaluate(el => el.scrollLeft)).toBe(100);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+  });
+
+  test('ordinary project members cannot change public roadmap visibility', async ({ appPage: page }) => {
+    const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    expect(await postForm(page, `/projects/${id}/update/`, { public_roadmap_visible: 'false' })).toBe(200);
+    const href = await enableRoadmap(page);
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.fill('input[name=username]', 'member1');
+    await page.fill('input[name=password]', 'member1');
+    await page.click('button[type=submit]');
+    await page.waitForURL('/');
+    await page.locator(`.left-cell.proj[data-project-id="${id}"]`).click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+    await expect(page.locator('#project-popover').getByLabel('Visible in public roadmap', { exact: true })).toHaveCount(0);
+    expect(await postForm(page, `/projects/${id}/update/`, { public_roadmap_visible: 'true' })).toBe(200);
+    expect(await postForm(page, `/projects/${id}/`, { name: 'API Migration', color: '#3b82f6', public_roadmap_visible: 'true' })).toBe(403);
+    const response = await page.request.get(href);
+    expect(response.status()).toBe(200);
+    expect(await response.text()).not.toContain('API Migration');
+  });
+
+  test('project roadmap visibility migration publishes existing projects but not new ones', async ({ appPage }) => {
+    const result = JSON.parse(await notificationDB(`
+from django.core.management import call_command
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from data.models import Project
+try:
+    call_command('migrate', 'data', '0034', interactive=False, verbosity=0)
+    legacy = MigrationExecutor(connection).loader.project_state([('data', '0034_mcp_oauth_grants')]).apps
+    LegacyProject = legacy.get_model('data', 'Project')
+    existing_ids = list(LegacyProject.objects.values_list('id', flat=True))
+finally:
+    call_command('migrate', 'data', interactive=False, verbosity=0)
+new_project = Project.objects.create(workspace_id=Project.objects.first().workspace_id, name='Private after migration')
+print(json.dumps({'existing': list(Project.objects.filter(id__in=existing_ids).values_list('public_roadmap_visible', flat=True)), 'new': new_project.public_roadmap_visible}))
+`));
+    expect(result).toEqual({ existing: [true, true, true], new: false });
+  });
+
+  test('new projects stay private after renaming until explicitly published in the drawer', async ({ appPage: page, browser }) => {
+    await page.locator('.add-project-row').last().click();
+    await expect(page.locator('.left-cell.proj')).toHaveCount(4);
+    const project = page.locator('.left-cell.proj').last();
+    const id = await project.getAttribute('data-project-id');
+    expect(await postForm(page, `/projects/${id}/update/`, { name: 'Private launch' })).toBe(200);
+    const href = await enableRoadmap(page);
+    const context = await browser.newContext();
+    try {
+      const visitor = await context.newPage();
+      await visitor.goto(href);
+      await expect(visitor.locator('.roadmap-project-label').filter({ hasText: 'Private launch' })).toHaveCount(0);
+      expect(await postForm(visitor, `${href}projects/${id}/follow/`, { action: 'follow', teams_email: 'visitor@example.com' })).toBe(404);
+
+      await page.goto('/');
+      await page.locator(`.left-cell.proj[data-project-id="${id}"]`).click();
+      const visibility = page.locator('#project-popover').getByLabel('Visible in public roadmap', { exact: true });
+      await expect(visibility).not.toBeChecked();
+      await visibility.check();
+      await page.locator('#project-popover').getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page.locator('#project-popover')).toHaveCount(0);
+      await page.reload();
+      await page.locator(`.left-cell.proj[data-project-id="${id}"]`).click();
+      await expect(visibility).toBeChecked();
+      await visitor.reload();
+      await expect(visitor.locator('.roadmap-project-label').filter({ hasText: 'Private launch' })).toHaveCount(1);
+      await visibility.uncheck();
+      await page.locator('#project-popover').getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page.locator('#project-popover')).toHaveCount(0);
+      await visitor.reload();
+      await expect(visitor.locator('.roadmap-project-label').filter({ hasText: 'Private launch' })).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('project detail visibility setting hides and restores project milestones and descriptions', async ({ appPage: page, browser }) => {
+    const milestone = page.locator('.chart-row.proj .milestone').first();
+    const id = await milestone.getAttribute('data-project-id');
+    const title = await milestone.getAttribute('data-title');
+    expect(await postForm(page, `/projects/${id}/update/`, { description: 'Confidential launch notes' })).toBe(200);
+    const href = await enableRoadmap(page);
+    const context = await browser.newContext();
+    try {
+      const visitor = await context.newPage();
+      await visitor.goto(href);
+      expect(await visitor.content()).toContain(title);
+      await page.goto(`/projects/${id}/`);
+      await page.getByRole('navigation', { name: 'Project views', exact: true }).getByRole('link', { name: 'Project', exact: true }).click();
+      const editor = page.locator('#project-detail-editor');
+      const visibility = editor.getByLabel('Visible in public roadmap', { exact: true });
+      await expect(visibility).toBeChecked();
+      await visibility.uncheck();
+      await editor.getByRole('button', { name: 'Save project', exact: true }).click();
+      await expect(page.getByRole('status')).toHaveText('Project saved.');
+      await visitor.reload();
+      await expect(visitor.locator('.roadmap-project-label')).toHaveCount(2);
+      expect(await visitor.content()).not.toContain(title);
+      expect(await visitor.content()).not.toContain('Confidential launch notes');
+      expect(await postForm(visitor, `${href}projects/${id}/follow/`, { action: 'follow', teams_email: 'visitor@example.com' })).toBe(404);
+
+      await page.reload();
+      await page.getByRole('navigation', { name: 'Project views', exact: true }).getByRole('link', { name: 'Project', exact: true }).click();
+      await expect(visibility).not.toBeChecked();
+      await visibility.check();
+      await editor.getByRole('button', { name: 'Save project', exact: true }).click();
+      await expect(page.getByRole('status')).toHaveText('Project saved.');
+      await visitor.reload();
+      await expect(visitor.locator('.roadmap-project-label')).toHaveCount(3);
+      expect(await visitor.content()).toContain(title);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('public roadmap hides default-named projects and their milestones until renamed', async ({ appPage: page, browser }) => {
+    const milestone = page.locator('.chart-row.proj .milestone').first();
+    const projectId = await milestone.getAttribute('data-project-id');
+    const milestoneTitle = await milestone.getAttribute('data-title');
+    await page.locator('.add-project-row').last().click();
+    await expect(page.locator('.left-cell.proj')).toHaveCount(4);
+    const emptyProjectId = await page.locator('.left-cell.proj').last().getAttribute('data-project-id');
+    expect(await postForm(page, `/projects/${projectId}/update/`, {
+      name: 'New project', description: 'Unpublished placeholder description',
+    })).toBe(200);
+    const href = await enableRoadmap(page);
+    const context = await browser.newContext();
+    try {
+      const visitor = await context.newPage();
+      await visitor.goto(href);
+      await expect(visitor.locator('.roadmap-project-label')).toHaveCount(2);
+      await expect(visitor.getByRole('heading', { name: 'New project', exact: true })).toHaveCount(0);
+      expect(await visitor.content()).not.toContain(milestoneTitle);
+      expect(await visitor.content()).not.toContain('Unpublished placeholder description');
+
+      // Named projects without milestones remain public; similarly named projects are not filtered.
+      expect(await postForm(page, `/projects/${emptyProjectId}/update/`, { name: 'Published empty project', public_roadmap_visible: 'true' })).toBe(200);
+      expect(await postForm(page, `/projects/${projectId}/update/`, { name: 'New project launch' })).toBe(200);
+      await visitor.reload();
+      await expect(visitor.locator('.roadmap-project-label')).toHaveCount(4);
+      await expect(visitor.getByRole('heading', { name: 'Published empty project', exact: true })).toBeVisible();
+      await expect(visitor.getByRole('heading', { name: 'New project launch', exact: true })).toBeVisible();
+      expect(await visitor.content()).toContain(milestoneTitle);
+
+      expect(await postForm(page, `/projects/${projectId}/update/`, { name: 'New project' })).toBe(200);
+      await visitor.reload();
+      await expect(visitor.locator('.roadmap-project-label')).toHaveCount(3);
+      expect(await visitor.content()).not.toContain(milestoneTitle);
+      await page.goto('/');
+      await expect(page.locator(`.left-cell.proj[data-project-id="${projectId}"]`)).toContainText('New project');
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('public roadmap keeps project descriptions and following available without milestones', async ({ appPage: page }) => {
+    const ids = await page.locator('.milestone').evaluateAll(elements => elements.map(el => el.dataset.milestoneId));
+    for (const id of ids) expect(await postForm(page, `/milestones/${id}/delete/`, {})).toBe(200);
+    const href = await enableRoadmap(page);
+    await page.goto(href);
+    await expect(page.getByRole('heading', { name: 'No public milestones yet', exact: true })).toBeVisible();
+    const labels = page.locator('.roadmap-project-label');
+    await expect(labels).toHaveCount(3);
+    const project = labels.filter({ hasText: 'API Migration' });
+    await expect(project).not.toContainText('Move public API traffic to the new v2 platform.');
+    await project.getByRole('button', { name: 'API Migration', exact: true }).click();
+    await expect(page.locator('#drawer')).toContainText('Move public API traffic to the new v2 platform.');
+    await page.keyboard.press('Escape');
+    await project.getByRole('button', { name: 'Follow', exact: true }).click();
+    await expect(project.getByRole('button', { name: 'Subscribed', exact: true })).toBeVisible();
+  });
+
+  test('regenerating the public roadmap link revokes the old URL', async ({ appPage: page, request }) => {
+    const oldHref = await enableRoadmap(page);
+    await page.getByRole('button', { name: 'Regenerate public link' }).click();
+    await page.waitForURL('/workspaces/settings/sharing/');
+
+    const newHref = await page.locator('#public-roadmap-link').getAttribute('href');
+    expect(newHref).toMatch(/^\/roadmap\/[\w-]+\/$/);
+    expect(newHref).not.toBe(oldHref);
+    expect((await request.get(oldHref)).status()).toBe(404);
+    expect((await request.get(newHref)).status()).toBe(200);
+  });
+
+  test('PM can move a project to another workspace after confirmation', async ({ appPage: page }) => {
+    // Create a second workspace owned by demo; creation switches into it.
+    await createWorkspace(page, 'Side project');
+    await expect(page.locator('.left-cell.proj')).toHaveCount(0);
+
+    // Switch back to the seeded workspace and open the project editor.
+    await page.locator('.ws-chevron-btn').click();
+    await page.locator('#workspace-menu .workspace-item', { hasText: "demo's workspace" }).click();
+    await page.waitForURL('/');
+    await expect(page.locator('.left-cell.proj', { hasText: 'API Migration' })).toBeVisible();
+
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
+    await page.waitForSelector('#project-popover');
+    const moveButton = page.getByRole('button', { name: 'Move to workspace', exact: true });
+    const destination = page.locator('#project-move-workspace');
+    const confirm = page.locator('#project-popover').getByRole('button', { name: 'Confirm', exact: true });
+    const cancel = page.locator('#project-popover').getByRole('button', { name: 'Cancel', exact: true });
+    await expect(moveButton).toBeVisible();
+    await expect(destination).toBeHidden();
+    await expect(confirm).toBeHidden();
+    await expect(cancel).toBeHidden();
+
+    await moveButton.click();
+    await expect(destination).toBeVisible();
+    await expect(destination).toBeFocused();
+    await expect(confirm).toBeVisible();
+    await expect(cancel).toBeVisible();
+    await destination.selectOption({ label: 'Side project' });
+
+    // Cancel closes only the move controls and keeps the editor and project intact.
+    await cancel.click();
+    await expect(destination).toBeHidden();
+    await expect(confirm).toBeHidden();
+    await expect(cancel).toBeHidden();
+    await expect(moveButton).toBeFocused();
+    await expect(page.locator('#project-popover')).toBeVisible();
+    await expect(page.locator('.left-cell.proj', { hasText: 'API Migration' })).toBeVisible();
+
+    // Inline confirmation moves the project without an additional browser dialog.
+    await moveButton.click();
+    await destination.selectOption({ label: 'Side project' });
+    await confirm.click();
+    await expect(page.locator('.left-cell.proj', { hasText: 'API Migration' })).toHaveCount(0);
+    await expect(page.locator('.left-cell.proj')).toHaveCount(2);
+    // The old API → Onboarding cross-project dependency is removed at the workspace boundary.
+    await expect(page.locator('#arrows .hit')).toHaveCount(3);
+
+    // The destination workspace now contains the moved project with its tasks and milestone.
+    await page.locator('.ws-chevron-btn').click();
+    await page.locator('#workspace-menu .workspace-item', { hasText: 'Side project' }).click();
+    await page.waitForURL('/');
+    await expect(page.locator('#workspace-name')).toHaveText('Side project');
+    await expect(page.locator('.left-cell.proj', { hasText: 'API Migration' })).toBeVisible();
+    await expect(page.locator('.bar', { hasText: 'Spike on auth changes' })).toBeVisible();
+    await expect(page.locator('.chart-row.proj .milestone-label', { hasText: 'v2 API beta' })).toBeVisible();
+    await expect(page.locator('#arrows .hit')).toHaveCount(2);
+  });
+});
+
+
+// =============================================================================
+// Member role
+// =============================================================================
+test.describe('member role', () => {
+  async function loginAsMember(page) {
+    await page.goto('/accounts/login/');
+    await page.fill('input[name=username]', 'member1');
+    await page.fill('input[name=password]', 'member1');
+    await page.click('button[type=submit]');
+    await page.waitForURL('/');
+  }
+
+  test('member sees the full chart and can create projects', async ({ page, request }) => {
+    await reset(request);
+    await loginAsMember(page);
+
+    // Member sees demo's projects and tasks
+    await expect(page.locator('.left-cell.proj')).toHaveCount(3);
+    await expect(page.locator('.bar')).toHaveCount(8);
+
+    // Members can add projects.
+    await expect(page.locator('.add-project-row')).toHaveCount(2);
+    await page.locator('.add-project-row').last().click();
+    await expect(page.locator('.left-cell.proj')).toHaveCount(4);
+    await expect(page.locator('.left-cell.proj', { hasText: 'New project' })).toBeVisible();
+  });
+
+  test('member cannot promote a workspace member', async ({ page, request }) => {
+    await reset(request);
+    await loginAsMember(page);
+    await page.goto('/');
+    const personId = await mcp.db(`print(json.dumps(Person.objects.get(name='Alex Chen', workspace__name="demo's workspace").pk))`);
+    const status = await page.evaluate(async (id) => {
+      const token = document.cookie.split('; ').find((row) => row.startsWith('csrftoken='))?.split('=')[1] || '';
+      const body = new URLSearchParams({ role: 'pm' });
+      const response = await fetch(`/people/${id}/role/`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-CSRFToken': decodeURIComponent(token),
+        },
+        body,
+      });
+      return response.status;
+    }, personId);
+    expect(status).toBe(403);
+  });
+
+  test('member can assign an unowned project to themselves', async ({ page, request }) => {
+    await reset(request);
+    await loginAsMember(page);
+
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
+    const assignMe = page.getByRole('button', { name: 'Assign to me' });
+    await expect(assignMe).toBeVisible();
+    await assignMe.click();
+    await expect(assignMe).toBeHidden();
+    const pill = page.locator('#project-responsible-pills .project-responsible-pill:visible');
+    await expect(pill).toHaveCount(1);
+    await expect(pill).toContainText('Alex Chen');
+    await expect(pill.getByRole('button', { name: 'Remove Alex Chen' }).locator('svg')).toHaveCount(1);
+
+    await page.click('#project-popover button[type=submit]');
+    await expect(page.locator('#project-popover')).toHaveCount(0);
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
+    await expect(page.locator('#project-responsible-pills .project-responsible-pill:visible')).toContainText('Alex Chen');
+    // Leading a project does not grant deleting it (PMs only).
+    await expect(page.locator('#project-popover button', { hasText: 'Delete project' })).toHaveCount(0);
+  });
+
+  test('member cannot configure milestone move explanations', async ({ page, request }) => {
+    await reset(request);
+    await loginAsMember(page);
+
+    const milestone = page.locator('.milestone').first();
+    const milestoneId = await milestone.getAttribute('data-milestone-id');
+    const milestoneDate = await milestone.getAttribute('data-date');
+    await milestone.scrollIntoViewIfNeeded();
+    const box = await milestone.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.locator('#milestone-popover')).toBeVisible();
+    await expect(page.locator('input[name=require_move_reason]')).toHaveCount(0);
+
+    await page.evaluate(async ({ id, date }) => {
+      const token = document.cookie.split('; ').find((row) => row.startsWith('csrftoken='))?.split('=')[1] || '';
+      await fetch(`/milestones/${id}/update/`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-CSRFToken': decodeURIComponent(token),
+        },
+        body: new URLSearchParams({ date, require_move_reason: 'true' }),
+      });
+    }, { id: milestoneId, date: milestoneDate });
+
+    await page.reload();
+    await expect(page.locator(`#ms-${milestoneId}`)).toHaveAttribute('data-requires-move-reason', 'false');
+  });
+
+  test('member cannot delete a project', async ({ page, request }) => {
+    await reset(request);
+    await loginAsMember(page);
+
+    const project = page.locator('.left-cell.proj', { hasText: 'API Migration' });
+    const projectId = await project.getAttribute('data-project-id');
+    await project.click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+    await expect(page.locator('#project-popover button', { hasText: 'Delete project' })).toHaveCount(0);
+
+    const status = await page.evaluate(async (id) => {
+      const token = document.cookie.split('; ').find((row) => row.startsWith('csrftoken='))?.split('=')[1] || '';
+      const response = await fetch(`/projects/${id}/delete/`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-CSRFToken': decodeURIComponent(token) },
+      });
+      return response.status;
+    }, projectId);
+    expect(status).toBe(403);
+    await expect(page.locator('.left-cell.proj')).toHaveCount(3);
+    await expect(page.locator('.left-cell.proj', { hasText: 'API Migration' })).toBeVisible();
+  });
+
+  test('member can update a task assigned to them', async ({ page, request }) => {
+    await reset(request);
+    await loginAsMember(page);
+
+    // member1 is linked to Alex Chen, who is assigned to "Migrate /users endpoints"
+    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
+    await bar.click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+
+    // Member can edit the title
+    await page.fill('#task-popover input[name=title]', 'Migrate users (updated by member)');
+    await page.click('#task-popover button[type=submit]');
+    await expect(page.locator('#task-popover')).toHaveCount(0);
+    await expect(page.locator('.bar', { hasText: 'Migrate users (updated by member)' })).toBeVisible();
+  });
+
+  test('member can assign an unowned task to themselves', async ({ page, request }) => {
+    await reset(request);
+    await loginAsMember(page);
+
+    const barsBefore = await page.locator('.bar').count();
+    const project = page.locator('.project-group').first();
+    const sidebar = await project.locator('.left-cell.proj').boundingBox();
+    const chartX = sidebar.x + sidebar.width + 20;
+    await project.getByRole('button', { name: 'Add task' }).click();
+    const row = project.locator('.task-creation-timeline');
+    const rowBox = await row.boundingBox();
+    await page.mouse.move(chartX, rowBox.y + rowBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(chartX + 120, rowBox.y + rowBox.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await expect(page.locator('.bar')).toHaveCount(barsBefore + 1);
+
+    const newTask = page.locator('.bar', { hasText: 'New task' });
+    await newTask.click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+    await expect(page.locator('#task-popover button[type=submit]')).toBeVisible();
+    await expect(page.locator('#task-popover button', { hasText: 'Delete' })).toBeVisible();
+
+    const assignMe = page.getByRole('button', { name: 'Assign to me' });
+    await expect(assignMe).toBeVisible();
+    await assignMe.click();
+    await expect(assignMe).toBeHidden();
+    const pill = page.locator('#task-assignee-pills .task-assignee-pill:visible');
+    await expect(pill).toContainText('Alex Chen');
+    await expect(pill.getByRole('button', { name: 'Remove Alex Chen' }).locator('svg')).toHaveCount(1);
+
+    await page.fill('#task-popover input[name=title]', 'Unassigned task updated by member');
+    await page.click('#task-popover button[type=submit]');
+    await expect(page.locator('#task-popover')).toHaveCount(0);
+    const updatedTask = page.locator('.bar', { hasText: 'Unassigned task updated by member' });
+    await expect(updatedTask).toBeVisible();
+    await updatedTask.click();
+    await expect(page.locator('#task-assignee-pills .task-assignee-pill:visible')).toContainText('Alex Chen');
+  });
+
+  test('member cannot update a task not assigned to them', async ({ page, request }) => {
+    await reset(request);
+    await loginAsMember(page);
+
+    // "User research interviews" is assigned to Riley, not Alex (member1).
+    // Click forcefully: dependency-arrow hit areas can cross this bar at some
+    // date geometries, but the permission assertion is about the opened drawer.
+    const bar = page.locator('.bar', { hasText: 'User research interviews' });
+    await bar.click({ force: true });
+    await expect(page.locator('#task-popover')).toBeVisible();
+
+    // The save button should be hidden for non-assigned tasks
+    await expect(page.locator('#task-popover button[type=submit]')).toHaveCount(0);
+  });
+});
+
+
+
+// =============================================================================
+// Planning permissions (specs/planning.allium)
+// =============================================================================
+test.describe('activity log', () => {
+  const events = (actions) => mcp.db(`
+ws = Workspace.objects.get(name="demo's workspace")
+print(json.dumps([{'action': e.action, 'label': e.entity_label, 'changes': e.changes, 'cascaded': e.metadata.get('cascaded_count')} for e in ActivityEvent.objects.filter(workspace=ws, action__in=${JSON.stringify(actions)}).order_by('id')]))`);
+
+  test('changes that shift downstream tasks record how many they shifted', async ({ appPage: page }) => {
+    const ids = await mcp.db(`
+ws = Workspace.objects.get(name="demo's workspace")
+t = lambda title: Task.objects.get(project__workspace=ws, title=title)
+from datetime import timedelta
+print(json.dumps({'spike': t('Spike on auth changes').pk, 'spike_end': str(t('Spike on auth changes').end + timedelta(days=3)), 'audit': t('Audit IAM policies').pk, 'tutorial': t('Tutorial flow v2').pk, 'research': t('User research interviews').pk, 'research_end': str(t('User research interviews').end - timedelta(days=1))}))`);
+    const api = await mcp.setup(page);
+    const before = await mcp.db(`print(json.dumps(ActivityEvent.objects.count()))`);
+    const spike = (await api.call('get_task', { ...api.scope, id: ids.spike })).item;
+    // Ending the spike three days later pushes its two successors.
+    await api.mutate('update_task', { id: spike.id, if_match: spike.revision, end: ids.spike_end });
+    const [audit, tutorial] = await Promise.all([ids.audit, ids.tutorial].map(id => api.call('get_task', { ...api.scope, id }).then(r => r.item)));
+    await api.mutate('add_dependency', { predecessor_id: audit.id, predecessor_revision: audit.revision, successor_id: tutorial.id, successor_revision: tutorial.revision });
+    const research = (await api.call('get_task', { ...api.scope, id: ids.research })).item;
+    await api.mutate('update_task', { id: research.id, if_match: research.revision, end: ids.research_end });
+    const recorded = await events(['task.updated', 'dependency.created', 'task.moved']);
+    expect(recorded.map(e => [e.action, e.label, e.cascaded])).toEqual([
+      ['task.updated', 'Spike on auth changes', 2],
+      ['dependency.created', 'Audit IAM policies → Tutorial flow v2', 2],
+      ['task.updated', 'User research interviews', null],
+    ]);
+    // Shifted tasks get no entries of their own; milestones that follow them do.
+    const added = await mcp.db(`print(json.dumps([[e.action, e.entity_label] for e in ActivityEvent.objects.order_by('id')[${before}:]]))`);
+    expect(added).toEqual([
+      ['task.updated', 'Spike on auth changes'],
+      ['milestone.moved', 'v2 API beta'],
+      ['dependency.created', 'Audit IAM policies → Tutorial flow v2'],
+      ['milestone.moved', 'Soft launch'],
+      ['task.updated', 'User research interviews'],
+    ]);
+    const listed = (await api.call('list_activity', { ...api.scope, limit: 5 })).items;
+    expect(listed.find(e => e.action === 'dependency.created').cascaded_count).toBe(2);
+    await page.goto('/activity/');
+    await expect(page.locator('body')).toContainText('Also shifted 2 dependent tasks');
+  });
+
+  test('workload configuration is audited from the web, members\' own reporting never is', async ({ appPage: page }) => {
+    await enableWorkload(page);
+    const ids = await mcp.db(`
+ws = Workspace.objects.get(name="demo's workspace")
+print(json.dumps({'member': Membership.objects.get(workspace=ws, user__username='member1').pk}))`);
+    expect(await postForm(page, '/workspaces/workload/categories/', { name: 'Support', active: 'on' })).toBe(200);
+    const support = await mcp.db(`print(json.dumps(WorkloadCategory.objects.get(name='Support').pk))`);
+    for (let i = 0; i < 2; i++) {
+      expect(await postForm(page, `/workspaces/workload/categories/${support}/`, { name: 'Support desk', active: 'on' })).toBe(200);
+      expect(await postForm(page, `/workspaces/workload/participation/${ids.member}/`, { participation: 'exempt' })).toBe(200);
+    }
+    expect(await postForm(page, `/workspaces/workload/participation/${ids.member}/`, { participation: 'inherit' })).toBe(200);
+
+    const api = await mcp.setup(page, { user: 'demo', caps: ['workload.self', 'workload.manage'] });
+    const settings = (await api.call('get_workload_settings', api.scope)).item;
+    await api.mutate('update_workload_settings', { if_match: settings.revision, workload_pms_included: true, workload_checkin_interval_days: 14 });
+    const categories = (await api.call('list_workload_categories', api.scope)).items;
+    const my = (await api.call('get_my_workload', api.scope)).item;
+    const active = categories.filter(c => c.active);
+    const allocations = active.map((c, i) => ({ category_id: c.id, percentage: i === 0 ? 100 : 0, projects: [] }));
+    const submitted = await api.mutate('submit_my_workload', { if_match: my.revision, allocations });
+    const reviewed = await api.mutate('review_my_workload', { if_match: submitted.state.revision });
+    await api.mutate('snooze_my_workload_checkin', { if_match: reviewed.state.revision });
+
+    const recorded = await events(['workload_settings.updated', 'workload_category.created', 'workload_category.updated', 'workload_participation.updated', 'workload_report.created', 'workload_report.reviewed', 'workload_checkin.snoozed']);
+    expect(recorded.map(e => e.action)).toEqual([
+      'workload_settings.updated',
+      'workload_category.created',
+      'workload_category.updated',
+      'workload_participation.updated',
+      'workload_participation.updated',
+      'workload_settings.updated',
+    ]);
+    expect(recorded[0].changes).toEqual({ workload_enabled: { from: false, to: true } });
+    expect(recorded[2].changes).toEqual({ name: { from: 'Support', to: 'Support desk' } });
+    expect(recorded[3].changes).toEqual({ workload_participation: { from: 'inherit', to: 'exempt' } });
+    expect(recorded[5].changes).toEqual({ workload_pms_included: { from: false, to: true }, workload_checkin_interval_days: { from: 7, to: 14 } });
+  });
+});
+
 test.describe('planning permissions', () => {
   async function seedIds() {
     return mcp.db(`

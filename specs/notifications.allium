@@ -1471,6 +1471,7 @@ surface ActivityLog {
             e.changes
             e.move_reason
             e.affected_count
+            e.cascaded_count
             e.created_at
 
     @guarantee NoSecretsOrLongTexts
