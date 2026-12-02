@@ -39,7 +39,7 @@
                           {% csrf_token %}
                           <div class="min-w-0 flex-1">
                             <h2 class="font-semibold min-w-0">
-                              <button type="button" class="flex w-full min-w-0 items-center gap-2 text-left cursor-pointer hover:underline"
+                              <button type="button" class="flex w-full min-w-0 min-h-8 items-center gap-2 text-left cursor-pointer hover:underline"
                                       data-roadmap-project="{{ project.key }}" aria-controls="drawer" aria-expanded="false" title="{{ project.name }}">
                                 <span class="inline-block h-3 w-3 rounded-full shrink-0" style="background:{{ project.color }}"></span>
                                 <span class="truncate">{{ project.name }}</span>

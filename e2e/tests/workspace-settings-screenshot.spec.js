@@ -12,14 +12,16 @@ for (const [name, viewport] of Object.entries({
         await expect(page.locator('.lang-btn', { hasText: 'DE' })).toHaveClass(/active/);
       }
       await page.setViewportSize(viewport);
-      for (const [section, label] of [
+      // The workload section is headed by its single "Settings" heading
+      // rather than repeating the section name.
+      for (const [section, label, title = label] of [
         ['', language === 'de' ? 'Allgemein' : 'General'],
-        ['workload/', language === 'de' ? 'Arbeitsverteilung' : 'Workload'],
+        ['workload/', language === 'de' ? 'Arbeitsverteilung' : 'Workload', language === 'de' ? 'Einstellungen' : 'Settings'],
         ['integrations/', language === 'de' ? 'Integrationen' : 'Integrations'],
         ['sharing/', 'Roadmap'],
       ]) {
         await page.goto('/workspaces/settings/' + section);
-        await expect(page.locator('main').getByRole('heading', { name: label, exact: true })).toBeVisible();
+        await expect(page.locator('main').getByRole('heading', { name: title, exact: true })).toBeVisible();
         if (name === 'mobile') {
           await expect(page.locator('#workspace-settings-section option:checked')).toHaveText(label);
         } else {
@@ -32,7 +34,7 @@ for (const [name, viewport] of Object.entries({
             expect(boxes[i].x).toBeGreaterThanOrEqual(boxes[i - 1].x + boxes[i - 1].width);
           }
           const navBox = await nav.boundingBox();
-          const headingBox = await page.locator('main').getByRole('heading', { name: label, exact: true }).boundingBox();
+          const headingBox = await page.locator('main').getByRole('heading', { name: title, exact: true }).boundingBox();
           expect(headingBox.y).toBeGreaterThanOrEqual(navBox.y + navBox.height);
           expect(headingBox.x).toBeCloseTo(navBox.x, 0);
         }
