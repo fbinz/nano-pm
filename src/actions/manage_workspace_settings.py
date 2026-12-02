@@ -1,5 +1,6 @@
 """Shared settings/subscription mutations for web forms and MCP adapters."""
 
+import logging
 import secrets
 
 from django.db import transaction
@@ -7,6 +8,8 @@ from django.db import transaction
 from actions.activity import change_set, log_activity, snapshot
 from actions.gitlab_matching import queue_sync
 from data.models import Membership, ProjectSubscription, Workspace, WorkspaceRole
+
+logger = logging.getLogger(__name__)
 
 
 @transaction.atomic
@@ -21,6 +24,25 @@ def create_workspace(*, name, actor):
         changes={"name": {"to": workspace.name}},
     )
     return workspace
+
+
+@transaction.atomic
+def delete_workspace(*, workspace, actor, confirmation) -> bool:
+    """Delete the workspace and everything in it once its name is typed.
+
+    Accounts survive; members whose current workspace this was fall back to
+    another one on their next request (WorkspaceMiddleware).
+    """
+    workspace = Workspace.objects.select_for_update().get(pk=workspace.pk)
+    if not Membership.objects.filter(
+        workspace=workspace, user=actor, role=WorkspaceRole.PM
+    ).exists():
+        return False
+    if confirmation.strip() != workspace.name:
+        return False
+    logger.info("Workspace %s (%r) deleted by user %s", workspace.pk, workspace.name, actor.pk)
+    workspace.delete()
+    return True
 
 
 @transaction.atomic
@@ -54,6 +76,9 @@ def update_roadmap(*, workspace, actor, values, rotate=False, action=None):
     )
     for key, value in values.items():
         setattr(workspace, key, value)
+    if not workspace.public_roadmap_enabled and not rotate:
+        # Disabling revokes the link for good; enabling again issues a new one.
+        workspace.public_roadmap_token = None
     if rotate or (
         workspace.public_roadmap_enabled and not workspace.public_roadmap_token
     ):

@@ -161,10 +161,11 @@ def set_member_role(r, p):
     destructive=True,
 )
 def create_person_invite(r, p):
-    """Explicitly reveal/get-create a sensitive invitation link for a planning person; do not share without approval."""
+    """Issue a sensitive single-use invitation link for a person without an account, revoking any earlier link; do not share without approval."""
     obj = lookup(Person, p.id, r.workspace)
     match(p, view.person(obj))
-    invite = people.get_or_create_person_invite(
+    require(obj.user_id is None, "conflict", "This person already has an account.")
+    invite = people.issue_person_invite(
         workspace=r.workspace, person_id=p.id, actor=r.user
     )
     return {

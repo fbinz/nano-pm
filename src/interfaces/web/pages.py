@@ -25,6 +25,9 @@ from .helpers import (
 
 @login_required
 def index(request: HttpRequest) -> HttpResponse:
+    if request.workspace is None:
+        # No memberships left (for example after deleting the last one).
+        return render(request, "accounts/no-workspace.html")
     request.session["view_mode"] = "project"
     request.session.save()
     state = get_chart_state(request.workspace)

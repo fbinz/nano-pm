@@ -85,6 +85,24 @@ def workspace_create(request: HttpRequest):
 
 @require_http_methods(["POST"])
 @login_required
+def workspace_delete(request: HttpRequest):
+    if not is_pm(request):
+        return HttpResponse(status=403)
+    deleted = settings_actions.delete_workspace(
+        workspace=request.workspace, actor=request.user,
+        confirmation=request.POST.get("confirmation", ""),
+    )
+    if not deleted:
+        return render_workspace_settings(
+            request, "general", status=400,
+            delete_error=_("Type the workspace name exactly to delete it."),
+        )
+    request.session.pop("active_workspace_id", None)
+    return redirect("/")
+
+
+@require_http_methods(["POST"])
+@login_required
 def workspace_rename(request: HttpRequest):
     if not is_pm(request):
         return HttpResponse(status=403)

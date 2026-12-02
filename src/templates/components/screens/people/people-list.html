@@ -80,7 +80,7 @@
       <div class="person-actions">
         {% if not p.user %}
         <button type="button" class="btn btn-sm btn-ghost"
-                data-on:click="@get('/people/{{ p.id }}/invite-link/')">
+                data-on:click="@post('/people/{{ p.id }}/invite-link/', { headers: { 'X-CSRFToken': '{{ csrf_token }}' } })">
           {% trans "Invite" %}
         </button>
         {% elif p.workspace_role %}

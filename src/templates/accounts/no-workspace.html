@@ -1,0 +1,23 @@
+{% load i18n %}
+{% trans "Create a workspace — nano-pm" as page_title %}
+<c-layouts.base :title="page_title">
+  <main class="login-page">
+    <div class="login-card flex flex-col gap-4">
+      <form method="post" action="{% url 'workspace_create' %}">
+        {% csrf_token %}
+        <fieldset class="fieldset bg-base-200 border-base-300 rounded-box w-xs border p-4">
+          <legend class="fieldset-legend">nano-pm</legend>
+          <h1 class="text-lg font-semibold">{% trans "Create a workspace" %}</h1>
+          <p class="hint">{% trans "You are not in any workspace. Create one, or ask a PM for an invitation link." %}</p>
+          <label class="label" for="no-workspace-name">{% trans "Workspace name" %}</label>
+          <input id="no-workspace-name" class="input text-base w-full" type="text" name="name" maxlength="200" required autofocus>
+          <button class="btn btn-neutral mt-4" type="submit">{% trans "Create" %}</button>
+        </fieldset>
+      </form>
+      <form method="post" action="{% url 'logout' %}">
+        {% csrf_token %}
+        <button type="submit" class="sign-out-btn btn btn-ghost btn-sm">{% trans "Sign out" %}</button>
+      </form>
+    </div>
+  </main>
+</c-layouts.base>

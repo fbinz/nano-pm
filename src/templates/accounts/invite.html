@@ -2,20 +2,51 @@
 {% trans "Join — nano-pm" as page_title %}
 <c-layouts.base :title="page_title">
   <main class="login-page">
-    <form method="post" class="login-card">
-      {% csrf_token %}
+    <div class="login-card flex flex-col gap-4">
       <fieldset class="fieldset bg-base-200 border-base-300 rounded-box w-xs border p-4">
         <legend class="fieldset-legend">nano-pm</legend>
-        <p class="hint">{% blocktrans %}Join <strong>{{ workspace_name }}</strong>{% endblocktrans %}</p>
+        <p class="hint">{% blocktrans %}Join <strong>{{ workspace_name }}</strong> as {{ person_name }}{% endblocktrans %}</p>
         {% if error %}
-          <div class="error">{{ error }}</div>
+          <div class="error" role="alert">{{ error }}</div>
         {% endif %}
-        <label class="label" for="invite-username">{% trans "Username" %}</label>
-        <input id="invite-username" class="input text-base w-full" type="text" name="username" placeholder="{% trans 'Username' %}" autocomplete="username" autofocus required>
-        <label class="label" for="invite-password">{% trans "Password" %}</label>
-        <input id="invite-password" class="input text-base w-full" type="password" name="password" placeholder="{% trans 'Password' %}" autocomplete="new-password" required>
-        <button class="btn btn-neutral mt-4" type="submit">{% trans "Sign up & join" %}</button>
+        {% if signed_in %}
+          {% if already_member %}
+            {% if not error %}<p role="status">{% trans "You are already a member of this workspace." %}</p>{% endif %}
+            <a class="btn btn-neutral mt-4" href="/">{% trans "Go to nano-pm" %}</a>
+          {% else %}
+            <form method="post">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="join">
+              <p>{% blocktrans with username=user.get_username %}You are signed in as {{ username }}.{% endblocktrans %}</p>
+              <button class="btn btn-neutral mt-4 w-full" type="submit">{% blocktrans %}Join {{ workspace_name }}{% endblocktrans %}</button>
+            </form>
+          {% endif %}
+        {% else %}
+          <form method="post" class="flex flex-col">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="register">
+            <label class="label" for="invite-username">{% trans "Username" %}</label>
+            <input id="invite-username" class="input text-base w-full" type="text" name="username" placeholder="{% trans 'Username' %}" autocomplete="username" autofocus required>
+            <label class="label" for="invite-password">{% trans "Password" %}</label>
+            <input id="invite-password" class="input text-base w-full" type="password" name="password" placeholder="{% trans 'Password' %}" autocomplete="new-password" required>
+            <button class="btn btn-neutral mt-4" type="submit">{% trans "Sign up & join" %}</button>
+          </form>
+        {% endif %}
       </fieldset>
-    </form>
+      {% if not signed_in %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="signin">
+          <fieldset class="fieldset bg-base-200 border-base-300 rounded-box w-xs border p-4">
+            <legend class="fieldset-legend">{% trans "Already have an account?" %}</legend>
+            <label class="label" for="invite-signin-username">{% trans "Username" %}</label>
+            <input id="invite-signin-username" class="input text-base w-full" type="text" name="username" autocomplete="username" required>
+            <label class="label" for="invite-signin-password">{% trans "Password" %}</label>
+            <input id="invite-signin-password" class="input text-base w-full" type="password" name="password" autocomplete="current-password" required>
+            <button class="btn btn-outline mt-4" type="submit">{% trans "Sign in & join" %}</button>
+          </fieldset>
+        </form>
+      {% endif %}
+    </div>
   </main>
 </c-layouts.base>

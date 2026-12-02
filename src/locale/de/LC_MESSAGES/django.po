@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nano-pm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-02 21:39+0100\n"
+"POT-Creation-Date: 2026-12-02 22:21+0100\n"
 "PO-Revision-Date: 2026-05-30 13:00+0200\n"
 "Last-Translator: nano-pm\n"
 "Language-Team: German\n"
@@ -144,17 +144,25 @@ msgstr "Englisch"
 msgid "German"
 msgstr "Deutsch"
 
-#: config/urls.py:46
+#: config/urls.py:53 config/urls.py:102
 msgid "Invalid or expired invite link."
 msgstr "Ungültiger oder abgelaufener Einladungslink."
 
-#: config/urls.py:59
+#: config/urls.py:82
+msgid "Wrong username or password."
+msgstr "Benutzername oder Passwort ist falsch."
+
+#: config/urls.py:88
 msgid "Username and password are required."
 msgstr "Benutzername und Passwort sind erforderlich."
 
-#: config/urls.py:64
+#: config/urls.py:90
 msgid "That username is already taken."
 msgstr "Dieser Benutzername ist bereits vergeben."
+
+#: config/urls.py:101 templates/accounts/invite.html:14
+msgid "You are already a member of this workspace."
+msgstr "Du bist bereits Mitglied dieses Arbeitsbereichs."
 
 #: data/models/activity.py:47
 msgid "Someone"
@@ -849,7 +857,7 @@ msgstr ""
 msgid "Enter a GitLab API token."
 msgstr "Gib ein GitLab-API-Token ein."
 
-#: interfaces/web/people.py:52
+#: interfaces/web/people.py:53
 #: templates/components/screens/people/people-content.html:11
 msgid "Add a team…"
 msgstr "Team hinzufügen …"
@@ -955,15 +963,15 @@ msgstr ""
 "auf den Teams-Kanal dieses Arbeitsbereichs. Es wird keine Bestätigungs-E-"
 "Mail versendet."
 
-#: interfaces/web/tasks.py:62
+#: interfaces/web/tasks.py:61
 msgid "Task saved."
 msgstr "Aufgabe gespeichert."
 
-#: interfaces/web/tasks.py:71
+#: interfaces/web/tasks.py:70
 msgid "Edit task"
 msgstr "Aufgabe bearbeiten"
 
-#: interfaces/web/tasks.py:71
+#: interfaces/web/tasks.py:70
 msgid "Save task"
 msgstr "Aufgabe speichern"
 
@@ -1053,6 +1061,10 @@ msgstr "Teams-Benachrichtigungen"
 #: templates/components/screens/workspaces/settings-sharing.html:10
 msgid "Roadmap"
 msgstr "Roadmap"
+
+#: interfaces/web/workspaces.py:98
+msgid "Type the workspace name exactly to delete it."
+msgstr "Gib den Namen des Arbeitsbereichs genau ein, um ihn zu löschen."
 
 #: readers/chart_view.py:27
 msgctxt "Gantt axis month abbreviation"
@@ -1250,25 +1262,49 @@ msgstr[1] "vor %(count)d Jahren"
 msgid "Join — nano-pm"
 msgstr "Beitreten — nano-pm"
 
-#: templates/accounts/invite.html:9
+#: templates/accounts/invite.html:8
 #, python-format
-msgid "Join <strong>%(workspace_name)s</strong>"
-msgstr "<strong>%(workspace_name)s</strong> beitreten"
+msgid "Join <strong>%(workspace_name)s</strong> as %(person_name)s"
+msgstr "<strong>%(workspace_name)s</strong> als %(person_name)s beitreten"
 
-#: templates/accounts/invite.html:13 templates/accounts/invite.html:14
-#: templates/accounts/login.html:13 templates/accounts/login.html:14
+#: templates/accounts/invite.html:15
+msgid "Go to nano-pm"
+msgstr "Zu nano-pm"
+
+#: templates/accounts/invite.html:20
+#, python-format
+msgid "You are signed in as %(username)s."
+msgstr "Du bist als %(username)s angemeldet."
+
+#: templates/accounts/invite.html:21
+#, python-format
+msgid "Join %(workspace_name)s"
+msgstr "%(workspace_name)s beitreten"
+
+#: templates/accounts/invite.html:28 templates/accounts/invite.html:29
+#: templates/accounts/invite.html:42 templates/accounts/login.html:13
+#: templates/accounts/login.html:14
 #: templates/components/screens/profile/index.html:15
 msgid "Username"
 msgstr "Benutzername"
 
-#: templates/accounts/invite.html:15 templates/accounts/invite.html:16
-#: templates/accounts/login.html:15 templates/accounts/login.html:16
+#: templates/accounts/invite.html:30 templates/accounts/invite.html:31
+#: templates/accounts/invite.html:44 templates/accounts/login.html:15
+#: templates/accounts/login.html:16
 msgid "Password"
 msgstr "Passwort"
 
-#: templates/accounts/invite.html:17
+#: templates/accounts/invite.html:32
 msgid "Sign up & join"
 msgstr "Registrieren & beitreten"
+
+#: templates/accounts/invite.html:41
+msgid "Already have an account?"
+msgstr "Hast du schon ein Konto?"
+
+#: templates/accounts/invite.html:46
+msgid "Sign in & join"
+msgstr "Anmelden & beitreten"
 
 #: templates/accounts/login.html:2
 msgid "Sign in — nano-pm"
@@ -1337,6 +1373,37 @@ msgstr "Verbindung trennen"
 #: templates/accounts/mcp-connections.html:19
 msgid "No assistant connections."
 msgstr "Keine Assistenten-Verbindungen."
+
+#: templates/accounts/no-workspace.html:2
+msgid "Create a workspace — nano-pm"
+msgstr "Arbeitsbereich erstellen — nano-pm"
+
+#: templates/accounts/no-workspace.html:10
+msgid "Create a workspace"
+msgstr "Arbeitsbereich erstellen"
+
+#: templates/accounts/no-workspace.html:11
+msgid ""
+"You are not in any workspace. Create one, or ask a PM for an invitation link."
+msgstr ""
+"Du bist in keinem Arbeitsbereich. Erstelle einen oder bitte einen PM um "
+"einen Einladungslink."
+
+#: templates/accounts/no-workspace.html:12
+#: templates/components/layouts/app-shell.html:101
+#: templates/components/screens/workspaces/settings-general.html:5
+msgid "Workspace name"
+msgstr "Arbeitsbereichsname"
+
+#: templates/accounts/no-workspace.html:14
+#: templates/components/layouts/app-shell.html:105
+msgid "Create"
+msgstr "Erstellen"
+
+#: templates/accounts/no-workspace.html:19
+#: templates/components/layouts/app-shell.html:85
+msgid "Sign out"
+msgstr "Abmelden"
 
 #: templates/components/detail-editor.html:43
 #: templates/components/detail-editor.html:46
@@ -1407,19 +1474,6 @@ msgstr "In den Hellmodus wechseln"
 #: templates/components/layouts/app-shell.html:70
 msgid "Theme"
 msgstr "Design"
-
-#: templates/components/layouts/app-shell.html:85
-msgid "Sign out"
-msgstr "Abmelden"
-
-#: templates/components/layouts/app-shell.html:101
-#: templates/components/screens/workspaces/settings-general.html:5
-msgid "Workspace name"
-msgstr "Arbeitsbereichsname"
-
-#: templates/components/layouts/app-shell.html:105
-msgid "Create"
-msgstr "Erstellen"
 
 #: templates/components/layouts/app-shell.html:116
 #: templates/components/screens/workload/checkin.html:7
@@ -2974,6 +3028,26 @@ msgstr ""
 "Erforderliche Begründungen werden immer abgefragt, auch wenn diese "
 "Einstellung deaktiviert ist."
 
+#: templates/components/screens/workspaces/settings-general.html:24
+#: templates/components/screens/workspaces/settings-general.html:34
+msgid "Delete workspace"
+msgstr "Arbeitsbereich löschen"
+
+#: templates/components/screens/workspaces/settings-general.html:25
+msgid ""
+"Deletes every project, task, milestone, person, team, report and log entry "
+"in this workspace for everyone. Accounts stay. This cannot be undone."
+msgstr ""
+"Löscht für alle jedes Projekt, jede Aufgabe, jeden Meilenstein, jede Person, "
+"jedes Team, jeden Bericht und jeden Protokolleintrag in diesem "
+"Arbeitsbereich. Konten bleiben erhalten. Das lässt sich nicht rückgängig "
+"machen."
+
+#: templates/components/screens/workspaces/settings-general.html:29
+#, python-format
+msgid "Type %(name)s to confirm"
+msgstr "Gib %(name)s zur Bestätigung ein"
+
 #: templates/components/screens/workspaces/settings-sharing.html:3
 msgid "Public roadmap"
 msgstr "Öffentliche Roadmap"
@@ -3379,12 +3453,10 @@ msgstr ""
 #~ msgstr "Hier gibt es noch keine Ideen."
 
 #, fuzzy, python-format
-#~| msgid "Delete project &quot;%(name)s&quot; and all its tasks?"
 #~ msgid "Move project &quot;%(name)s&quot; to the selected workspace?"
 #~ msgstr "Projekt &quot;%(name)s&quot; und alle zugehörigen Aufgaben löschen?"
 
 #, fuzzy
-#~| msgid "Reopen project"
 #~ msgid "Move project"
 #~ msgstr "Projekt wieder öffnen"
 

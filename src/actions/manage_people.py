@@ -126,16 +126,65 @@ def set_membership_role(*, workspace, membership_id: int, role: str, actor=None)
         return membership
 
 
-def get_or_create_person_invite(*, workspace, person_id: int, actor=None) -> Invitation:
-    person = Person.objects.get(id=person_id, workspace=workspace)
-    inv, created = Invitation.objects.get_or_create(workspace=workspace, person=person)
-    if created:
-        log_activity(
-            workspace=workspace,
-            actor=actor,
-            action="person.invited",
-            entity=person,
-            changes=created_changes({"person": person.name}),
-            metadata={"invitation_id": inv.id},
-        )
+class PersonHasAccount(Exception):
+    """Raised when inviting a person who already has an account."""
+
+
+@transaction.atomic
+def issue_person_invite(*, workspace, person_id: int, actor=None) -> Invitation:
+    """Issue a fresh single-use link, revoking any earlier link for the person."""
+    person = Person.objects.select_for_update().get(id=person_id, workspace=workspace)
+    if person.user_id is not None:
+        raise PersonHasAccount
+    person.invitations.all().delete()
+    inv = Invitation.objects.create(workspace=workspace, person=person)
+    log_activity(
+        workspace=workspace,
+        actor=actor,
+        action="person.invited",
+        entity=person,
+        changes=created_changes({"person": person.name}),
+        metadata={"invitation_id": inv.id},
+    )
     return inv
+
+
+def usable_invitation(token: str) -> Invitation | None:
+    """The unexpired invitation for token whose person has no account yet."""
+    inv = (
+        Invitation.objects.select_related("workspace", "person")
+        .filter(token=token, person__isnull=False, person__user__isnull=True)
+        .first()
+    )
+    if inv is None or inv.is_expired:
+        return None
+    return inv
+
+
+@transaction.atomic
+def accept_invitation(*, token: str, user) -> Membership | None:
+    """Join the invitation's workspace as a member, linked to its person.
+
+    Returns None when the link is no longer usable or the account is already
+    a member of the workspace. The link is used up on success.
+    """
+    inv = usable_invitation(token)
+    if inv is None:
+        return None
+    person = Person.objects.select_for_update().get(pk=inv.person_id)
+    if person.user_id is not None:
+        return None
+    if Membership.objects.filter(user=user, workspace=inv.workspace).exists():
+        return None
+    membership = Membership.objects.create(user=user, workspace=inv.workspace, role=WorkspaceRole.MEMBER)
+    person.user = user
+    person.save(update_fields=["user"])
+    inv.delete()
+    log_activity(
+        workspace=inv.workspace,
+        actor=user,
+        action="person.joined",
+        entity=person,
+        changes={"account": {"to": user.get_username()}},
+    )
+    return membership

@@ -2,13 +2,14 @@
 
 from django.contrib.auth.decorators import login_required
 from django.db.models import OuterRef, Subquery
-from django.http import HttpRequest
+from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_http_methods
 
 from datastar_py.consts import ElementPatchMode
 from datastar_py.django import (
+    DatastarResponse,
     ServerSentEventGenerator as SSE,
     datastar_response,
 )
@@ -16,7 +17,7 @@ from django_cotton import render_component
 
 from actions.manage_people import (
     LastManagerError, create_person, update_person, delete_person,
-    get_or_create_person_invite, set_person_role,
+    PersonHasAccount, issue_person_invite, set_person_role,
 )
 from actions.manage_teams import create_team, update_team, delete_team, set_person_teams
 from data.models import Membership, Person, Team
@@ -77,21 +78,28 @@ def patch_people_list(request):
     return patch_people_content(request)
 
 
+@require_http_methods(["POST"])
 @login_required
-@datastar_response
+@pm_required
 def people_invite_link(request: HttpRequest, person_id: int):
-    inv = get_or_create_person_invite(
-        workspace=request.workspace, person_id=person_id, actor=request.user
-    )
+    try:
+        inv = issue_person_invite(
+            workspace=request.workspace, person_id=person_id, actor=request.user
+        )
+    except Person.DoesNotExist:
+        raise Http404
+    except PersonHasAccount:
+        return HttpResponse(status=409)
     invite_url = request.build_absolute_uri(f"/invite/{inv.token}/")
-    yield SSE.patch_elements(
+    return DatastarResponse(SSE.patch_elements(
         render_component(request, "screens/people/invite-reveal",
                          person_name=inv.person.name, invite_url=invite_url)
-    )
+    ))
 
 
 @require_http_methods(["POST"])
 @login_required
+@pm_required
 @datastar_response
 def people_create(request: HttpRequest):
     name = request.POST.get("name", "").strip()
@@ -103,6 +111,7 @@ def people_create(request: HttpRequest):
 
 @require_http_methods(["POST"])
 @login_required
+@pm_required
 @datastar_response
 def people_update(request: HttpRequest, person_id: int):
     update_person(
@@ -115,6 +124,7 @@ def people_update(request: HttpRequest, person_id: int):
 
 @require_http_methods(["POST"])
 @login_required
+@pm_required
 @datastar_response
 def people_delete(request: HttpRequest, person_id: int):
     delete_person(workspace=request.workspace, person_id=person_id, actor=request.user)
@@ -143,6 +153,7 @@ def person_role_update(request: HttpRequest, person_id: int):
 
 @require_http_methods(["POST"])
 @login_required
+@pm_required
 @datastar_response
 def person_teams_update(request: HttpRequest, person_id: int):
     team_ids = [int(x) for x in request.POST.getlist("team_ids") if x.isdigit()]
@@ -153,6 +164,7 @@ def person_teams_update(request: HttpRequest, person_id: int):
 
 @require_http_methods(["POST"])
 @login_required
+@pm_required
 @datastar_response
 def team_create(request: HttpRequest):
     name = request.POST.get("name", "").strip()
@@ -165,6 +177,7 @@ def team_create(request: HttpRequest):
 
 @require_http_methods(["POST"])
 @login_required
+@pm_required
 @datastar_response
 def team_update(request: HttpRequest, team_id: int):
     update_team(workspace=request.workspace, team_id=team_id, name=request.POST.get("name", ""), actor=request.user)
@@ -174,6 +187,7 @@ def team_update(request: HttpRequest, team_id: int):
 
 @require_http_methods(["POST"])
 @login_required
+@pm_required
 @datastar_response
 def team_delete(request: HttpRequest, team_id: int):
     delete_team(workspace=request.workspace, team_id=team_id, actor=request.user)

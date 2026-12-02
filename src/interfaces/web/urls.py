@@ -27,7 +27,7 @@ from .people import (
 )
 from .project_workspace import project_new, project_phase, project_journal, project_journal_edit, project_journal_delete, project_reply, project_resolve
 from .workspaces import (
-    workspace_switch, workspace_create, workspace_rename, workspace_settings,
+    workspace_switch, workspace_create, workspace_rename, workspace_delete, workspace_settings,
     public_roadmap, public_roadmap_update, public_roadmap_regenerate,
 )
 from .activity import activity_page
@@ -148,6 +148,7 @@ urlpatterns = [
     # Workspaces
     path("workspaces/",                              workspace_create, name="workspace_create"),
     path("workspaces/rename/",                       workspace_rename, name="workspace_rename"),
+    path("workspaces/delete/",                       workspace_delete, name="workspace_delete"),
     path("workspaces/<int:workspace_id>/switch/",    workspace_switch, name="workspace_switch"),
     path("workspaces/public-roadmap/",               public_roadmap_update, name="public_roadmap_update"),
     path("workspaces/public-roadmap/regenerate/",    public_roadmap_regenerate, name="public_roadmap_regenerate"),

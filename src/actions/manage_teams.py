@@ -6,12 +6,10 @@ from actions.activity import change_set, created_changes, deleted_changes, log_a
 from data.models import Person, Team
 
 
-def _clean_name(name: str) -> str:
-    return name.strip() or "Unnamed"
-
-
 def create_team(*, workspace, name: str, actor=None) -> Team | None:
-    clean = _clean_name(name)
+    clean = name.strip()
+    if not clean:
+        return None
     if Team.objects.filter(workspace=workspace, name__iexact=clean).exists():
         return None
     try:
@@ -29,11 +27,14 @@ def create_team(*, workspace, name: str, actor=None) -> Team | None:
 
 
 def update_team(*, workspace, team_id: int, name: str, actor=None) -> Team | None:
-    clean = _clean_name(name)
+    clean = name.strip()
     try:
         team = Team.objects.get(id=team_id, workspace=workspace)
     except Team.DoesNotExist:
         return None
+    if not clean:
+        # A blank name keeps the existing one.
+        return team
     if Team.objects.filter(workspace=workspace, name__iexact=clean).exclude(id=team.id).exists():
         return None
     before = snapshot(team, ["name"])

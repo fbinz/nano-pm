@@ -1,8 +1,8 @@
 from django.conf import settings
 from django.contrib import admin
-from django.contrib.auth import get_user_model, login, views as auth_views
+from django.contrib.auth import authenticate, get_user_model, login, views as auth_views
 from django.core.management import call_command
-from django.db import OperationalError, connection
+from django.db import OperationalError, connection, transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.urls import path, include
@@ -10,7 +10,8 @@ from django.utils.translation import gettext as _
 from django.views.decorators.csrf import csrf_exempt
 from django.views.i18n import JavaScriptCatalog
 
-from data.models import Invitation, Membership, WorkspaceRole
+from actions.manage_people import accept_invitation, usable_invitation
+from data.models import Membership
 from interfaces.mcp import oauth
 from interfaces.mcp.server import endpoint as mcp_endpoint
 
@@ -40,35 +41,67 @@ def healthz(request):
 
 
 def invite_accept(request: HttpRequest, token: str):
-    try:
-        inv = Invitation.objects.select_related("workspace", "person").get(token=token)
-    except Invitation.DoesNotExist:
+    """Join a workspace through a single-use invitation link.
+
+    A new account registers here; an existing account either joins with one
+    click while signed in or signs in on this page. Either way the account
+    is linked to the invited person (specs/workspace.allium,
+    InviteeJoinsWorkspace).
+    """
+    inv = usable_invitation(token)
+    if inv is None:
         return HttpResponse(_("Invalid or expired invite link."), status=404)
 
-    if request.method == "GET":
+    def page(error=None, status=200):
+        signed_in = request.user.is_authenticated
         return render(request, "accounts/invite.html", {
             "workspace_name": inv.workspace.name,
-        })
+            "person_name": inv.person.name,
+            "signed_in": signed_in,
+            "already_member": signed_in and Membership.objects.filter(
+                user=request.user, workspace=inv.workspace,
+            ).exists(),
+            "error": error,
+        }, status=status)
 
-    User = get_user_model()
-    username = request.POST.get("username", "").strip()
-    password = request.POST.get("password", "")
-    if not username or not password:
-        return render(request, "accounts/invite.html", {
-            "workspace_name": inv.workspace.name,
-            "error": _("Username and password are required."),
-        })
-    if User.objects.filter(username=username).exists():
-        return render(request, "accounts/invite.html", {
-            "workspace_name": inv.workspace.name,
-            "error": _("That username is already taken."),
-        })
-    user = User.objects.create_user(username=username, password=password)
-    Membership.objects.create(user=user, workspace=inv.workspace, role=WorkspaceRole.MEMBER)
-    if inv.person and inv.person.user is None:
-        inv.person.user = user
-        inv.person.save()
-    login(request, user)
+    if request.method == "GET":
+        return page()
+
+    action = request.POST.get("action", "register")
+    if action == "join":
+        if not request.user.is_authenticated:
+            return page()
+        user = request.user
+    elif action == "signin":
+        user = authenticate(
+            request,
+            username=request.POST.get("username", "").strip(),
+            password=request.POST.get("password", ""),
+        )
+        if user is None:
+            return page(_("Wrong username or password."), status=400)
+    else:
+        User = get_user_model()
+        username = request.POST.get("username", "").strip()
+        password = request.POST.get("password", "")
+        if not username or not password:
+            return page(_("Username and password are required."), status=400)
+        if User.objects.filter(username=username).exists():
+            return page(_("That username is already taken."), status=400)
+        user = None
+
+    with transaction.atomic():
+        if user is None:
+            user = get_user_model().objects.create_user(username=username, password=password)
+        membership = accept_invitation(token=token, user=user)
+        if membership is None:
+            transaction.set_rollback(True)
+    if membership is None:
+        if Membership.objects.filter(user=user, workspace=inv.workspace).exists():
+            return page(_("You are already a member of this workspace."), status=409)
+        return HttpResponse(_("Invalid or expired invite link."), status=404)
+    if request.user != user:
+        login(request, user, backend="django.contrib.auth.backends.ModelBackend")
     request.session["active_workspace_id"] = inv.workspace_id
     return redirect("/")
 
