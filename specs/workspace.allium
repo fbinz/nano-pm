@@ -1,0 +1,872 @@
+-- allium: 3
+-- workspace.allium
+
+-- Scope: Workspaces and the people in them for nano-pm: workspace creation and
+--   switching, memberships and roles, planning people (Person) and how they are
+--   linked to user accounts, invitations, teams, the self-declared Teams
+--   sign-in address, and the workspace settings fields.
+-- Includes: User (external), Workspace, Membership, Person, Team, Invitation,
+--   WorkspaceSelection; actors PM, Member, Visitor.
+-- Owns all Workspace fields. The workload_* settings are changed by rules in
+--   workload.allium. Teams delivery and public followers live in
+--   notifications.allium. Projects and tasks live in planning.allium.
+-- Excludes:
+--   - GitLab integration (GitLabConnection and all GitLab settings)
+--   - MCP interface (MCPAccessPolicy, mutation receipts, OAuth consent)
+--   - Retired Idea model
+--   - Authentication mechanics (login, password hashing, sessions); User is external
+--   - UI view state (zoom, collapsed rows, filters, sidebar width), i18n
+--   - Django admin UI (note: admin can edit memberships outside these rules)
+--   - Demo/seed and test-reset commands
+--   - User contact details (first/last name, email) and password changes on the
+--     profile page; these are account management, not workspace behaviour
+
+use "./planning.allium" as planning
+
+------------------------------------------------------------
+-- External Entities
+------------------------------------------------------------
+
+-- A user account. Accounts are created and authenticated outside this spec;
+-- the only account creation this spec triggers is invitation sign-up, and an
+-- existing account can instead accept an invitation by signing in.
+external entity User {
+    username: String
+    first_name: String
+    last_name: String
+    email: String
+    is_active: Boolean
+}
+
+-- A web client that is not acting through a workspace membership: someone
+-- opening an invitation link or a public roadmap link.
+external entity Browser {
+    is_signed_in: Boolean
+}
+
+------------------------------------------------------------
+-- Enumerations
+------------------------------------------------------------
+
+enum WorkspaceRole { pm | member }
+
+enum WorkloadParticipation { inherit | included | exempt }
+
+-- Milestone changes a workspace can announce to its Microsoft Teams channel.
+enum TeamsNotifyEvent { milestone_created | milestone_moved | milestone_updated | milestone_project_changed | milestone_deleted }
+
+------------------------------------------------------------
+-- Entities and Variants
+------------------------------------------------------------
+
+entity Workspace {
+    name: String
+
+    -- General settings
+    -- When on, moving a milestone asks for a reason (used by planning.allium).
+    prompt_milestone_move_reason: Boolean
+
+    -- Workload settings (rules live in workload.allium)
+    workload_enabled: Boolean
+    workload_checkin_enabled: Boolean
+    workload_checkin_interval_days: Integer
+    workload_members_included: Boolean
+    workload_pms_included: Boolean
+
+    -- Microsoft Teams settings (delivery behaviour lives in notifications.allium)
+    teams_webhook_url: String?                      -- null: no Teams channel connected
+    teams_notify_events: Set<TeamsNotifyEvent>
+    teams_public_subscriber_domains: Set<String>    -- empty: any email domain may follow
+
+    -- Public roadmap settings
+    public_roadmap_enabled: Boolean
+    public_roadmap_token: String?                   -- secret, unguessable identifier of the public link
+    public_roadmap_title: String
+    public_roadmap_description: String
+
+    created_at: Timestamp
+    updated_at: Timestamp
+
+    -- Relationships
+    memberships: Membership with workspace = this
+    people: Person with workspace = this
+    teams: Team with workspace = this
+    invitations: Invitation with workspace = this
+
+    -- Projections
+    pms: memberships where role = pm
+
+    -- Derived
+    is_teams_connected: teams_webhook_url != null
+    public_roadmap_display_title:
+        if trim(public_roadmap_title) != "": trim(public_roadmap_title)
+        else: default_roadmap_title(name)      -- black box: "<name> Roadmap"
+    has_member(u): memberships.any(m => m.user = u)
+    has_pm(u): pms.any(m => m.user = u)
+}
+
+-- A user's access to one workspace. Workload and Teams fields are per
+-- workspace because a person may report workload, or sign in to Teams,
+-- differently in each tenant.
+entity Membership {
+    user: User
+    workspace: Workspace
+    role: WorkspaceRole
+    workload_participation: WorkloadParticipation
+    workload_snoozed_until: Timestamp?
+    -- Self-declared Microsoft sign-in address for this workspace's Teams
+    -- tenant; may differ from the account email. Null turns off @mentions.
+    teams_upn: String?
+    created_at: Timestamp
+
+    -- Derived
+    participates_by_default:
+        if role = pm: workspace.workload_pms_included
+        else: workspace.workload_members_included
+    can_report_workload:
+        workspace.workload_enabled
+        and (workload_participation = included
+             or (workload_participation = inherit and participates_by_default))
+}
+
+-- Someone who can be planned against: assigned to tasks, made responsible for
+-- projects, grouped into teams. A Person need not have a user account;
+-- linking happens when the person accepts their invitation, with a new or an
+-- existing account.
+entity Person {
+    workspace: Workspace
+    user: User?
+    name: String
+    teams: Set<Team>
+    created_at: Timestamp
+
+    -- Relationships
+    invitations: Invitation with person = this
+
+    -- Derived
+    has_account: user != null
+}
+
+-- A named group of people within a workspace (used for chart filtering).
+entity Team {
+    workspace: Workspace
+    name: String
+    created_at: Timestamp
+
+    -- Relationships
+    members: Person with this in teams
+}
+
+-- A single-use link for one Person who has no account yet. It works until it
+-- expires (invitation_validity after issue) and is removed when someone
+-- accepts it, when a newer link for the same person replaces it, or when the
+-- person is deleted.
+entity Invitation {
+    workspace: Workspace
+    person: Person
+    created_at: Timestamp
+    expires_at: Timestamp
+
+    is_expired: expires_at <= now
+}
+
+-- The workspace a signed-in user is currently working in. In the
+-- implementation this lives in the browser session, so it is per session
+-- rather than per user.
+entity WorkspaceSelection {
+    user: User
+    workspace: Workspace
+}
+
+------------------------------------------------------------
+-- Config
+------------------------------------------------------------
+
+config {
+    default_workspace_name: String = "New workspace"
+    max_workspace_name_length: Integer = 200
+    default_workload_checkin_interval_days: Integer = 7
+    min_workload_checkin_interval_days: Integer = 1
+    max_workload_checkin_interval_days: Integer = 365
+    invitation_validity: Duration = 7.days
+}
+
+------------------------------------------------------------
+-- Rules
+------------------------------------------------------------
+
+-- Activity log: notifications.allium records the triggers emitted below
+-- (WorkspaceCreated, PersonCreated, MemberRoleChanged, ...) as ActivityEvents.
+-- The implementation records an event only when a value actually changed.
+
+-- Workspace creation and selection ----------------------------------------
+
+rule CreateWorkspace {
+    when: CreateWorkspace(creator, requested_name?)
+
+    let name =
+        if requested_name = null or trim(requested_name) = "": config.default_workspace_name
+        else: trim(requested_name)
+
+    ensures:
+        let workspace = Workspace.created(
+            name: name,
+            prompt_milestone_move_reason: true,
+            workload_enabled: false,
+            workload_checkin_enabled: true,
+            workload_checkin_interval_days: config.default_workload_checkin_interval_days,
+            workload_members_included: true,
+            workload_pms_included: false,
+            teams_webhook_url: null,
+            teams_notify_events: { milestone_moved, milestone_updated },
+            teams_public_subscriber_domains: {},
+            public_roadmap_enabled: false,
+            public_roadmap_token: null,
+            public_roadmap_title: "",
+            public_roadmap_description: "",
+            created_at: now,
+            updated_at: now
+        )
+        Membership.created(
+            user: creator,
+            workspace: workspace,
+            role: pm,
+            workload_participation: inherit,
+            workload_snoozed_until: null,
+            teams_upn: null,
+            created_at: now
+        )
+        -- The creator is represented as a Person, so they can be assigned work.
+        Person.created(
+            workspace: workspace,
+            user: creator,
+            name: display_name(creator),
+            teams: {},
+            created_at: now
+        )
+        WorkspaceSelected(user: creator, workspace: workspace)
+        WorkspaceCreated(workspace: workspace, by: creator)
+}
+
+rule SwitchWorkspace {
+    when: SwitchWorkspace(user, workspace)
+    requires: exists Membership{user: user, workspace: workspace}
+    ensures: WorkspaceSelected(user: user, workspace: workspace)
+}
+
+rule RecordWorkspaceSelection {
+    when: WorkspaceSelected(user, workspace)
+    let selection = WorkspaceSelection{user: user}
+    ensures:
+        if exists selection:
+            selection.workspace = workspace
+        else:
+            WorkspaceSelection.created(user: user, workspace: workspace)
+}
+
+-- On every signed-in request the current workspace is resolved. A missing or
+-- stale selection (the user is no longer a member there) falls back to the
+-- user's first workspace by name; with no memberships there is no current
+-- workspace. A valid selection is left alone. First-by-name (not last used)
+-- and per-session selection are intended. Django admin is a trusted operator
+-- tool outside this spec: it may bypass the membership rules here.
+rule SelectDefaultWorkspace {
+    when: SignedInUserArrives(arriving)
+    let selection = WorkspaceSelection{user: arriving}
+    let own_memberships = Memberships where user = arriving
+    requires:
+        not exists selection
+        or not exists Membership{user: arriving, workspace: selection.workspace}
+    ensures:
+        if own_memberships.count > 0:
+            WorkspaceSelected(
+                user: arriving,
+                workspace: first_by_workspace_name(own_memberships).workspace
+            )
+        else:
+            not exists selection
+}
+
+-- General settings ---------------------------------------------------------
+
+rule RenameWorkspace {
+    when: RenameWorkspace(actor, workspace, new_name)
+    let clean = trim(new_name)
+    requires: workspace.has_pm(actor)
+    requires: clean != ""
+    let old_name = workspace.name
+    ensures: workspace.name = truncate(clean, config.max_workspace_name_length)
+    ensures: workspace.updated_at = now
+    ensures: WorkspaceRenamed(workspace: workspace, from: old_name, by: actor)
+}
+
+-- A PM deletes the whole workspace by typing its name to confirm.
+rule DeleteWorkspace {
+    when: DeleteWorkspace(actor, workspace, confirmation)
+    requires: workspace.has_pm(actor)
+    requires: trim(confirmation) = workspace.name
+    let workspace_name = workspace.name
+    ensures:
+        for i in workspace.invitations:
+            not exists i
+        for t in workspace.teams:
+            not exists t
+        for p in workspace.people:
+            not exists p
+        for m in workspace.memberships:
+            not exists m
+    ensures: not exists workspace
+    ensures: WorkspaceDeleted(workspace_name: workspace_name, by: actor)
+
+    @guidance
+        -- Everything scoped to the workspace goes with it, in the same
+        -- transaction: projects with their tasks, dependencies, milestones and
+        -- journals (planning.allium), workload categories and reports
+        -- (workload.allium), and the activity log, Teams summaries,
+        -- deliveries and follows (notifications.allium). Pending Teams
+        -- summaries are not sent. Former members whose current workspace it
+        -- was fall back to another one (SelectDefaultWorkspace). Accounts
+        -- themselves are not deleted.
+}
+
+rule SetMilestoneMoveReasonPrompt {
+    when: SetMilestoneMoveReasonPrompt(actor, workspace, enabled)
+    requires: workspace.has_pm(actor)
+    ensures: workspace.prompt_milestone_move_reason = enabled
+    ensures: workspace.updated_at = now
+    ensures: WorkspaceSettingsChanged(workspace: workspace, by: actor)
+}
+
+-- Public roadmap -----------------------------------------------------------
+
+rule EnablePublicRoadmap {
+    when: EnablePublicRoadmap(actor, workspace)
+    requires: workspace.has_pm(actor)
+    let had_link = workspace.public_roadmap_token != null
+    ensures: workspace.public_roadmap_enabled = true
+    ensures:
+        if not had_link:
+            workspace.public_roadmap_token = new_public_link_token()
+    ensures: workspace.updated_at = now
+    ensures: PublicRoadmapEnabled(workspace: workspace, by: actor)
+}
+
+-- Disabling revokes the link: old URLs stop working for good, and enabling
+-- again issues a new one. Anonymous follows survive (they belong to the
+-- follower's browser, not the link).
+rule DisablePublicRoadmap {
+    when: DisablePublicRoadmap(actor, workspace)
+    requires: workspace.has_pm(actor)
+    ensures: workspace.public_roadmap_enabled = false
+    ensures: workspace.public_roadmap_token = null
+    ensures: workspace.updated_at = now
+    ensures: PublicRoadmapDisabled(workspace: workspace, by: actor)
+}
+
+rule UpdatePublicRoadmapDetails {
+    when: UpdatePublicRoadmapDetails(actor, workspace, title, description)
+    requires: workspace.has_pm(actor)
+    ensures: workspace.public_roadmap_title = trim(title)
+    ensures: workspace.public_roadmap_description = trim(description)
+    ensures: workspace.updated_at = now
+    ensures: PublicRoadmapDetailsUpdated(workspace: workspace, by: actor)
+}
+
+-- Regenerating replaces the link (the old URL stops working) and also
+-- publishes the roadmap if it was disabled.
+-- src/actions/manage_workspace_settings.py:65
+rule RegeneratePublicRoadmapLink {
+    when: RegeneratePublicRoadmapLink(actor, workspace)
+    requires: workspace.has_pm(actor)
+    ensures: workspace.public_roadmap_token = new_public_link_token()
+    ensures: workspace.public_roadmap_enabled = true
+    ensures: workspace.updated_at = now
+    ensures: PublicRoadmapLinkRegenerated(workspace: workspace, by: actor)
+}
+
+-- Microsoft Teams settings -------------------------------------------------
+-- Each action changes only its own field: connecting a channel never touches
+-- event preferences, and vice versa.
+
+rule ConnectTeamsWebhook {
+    when: ConnectTeamsWebhook(actor, workspace, url)
+    requires: workspace.has_pm(actor)
+    requires: trim(url) != ""
+    requires: is_trusted_teams_webhook_url(trim(url))   -- black box: Microsoft-hosted workflow/webhook hosts only
+    ensures: workspace.teams_webhook_url = trim(url)
+    ensures: workspace.updated_at = now
+    ensures: TeamsWebhookConnected(workspace: workspace, by: actor)
+}
+
+rule DisconnectTeamsWebhook {
+    when: DisconnectTeamsWebhook(actor, workspace)
+    requires: workspace.has_pm(actor)
+    ensures: workspace.teams_webhook_url = null
+    ensures: workspace.updated_at = now
+    ensures: TeamsWebhookDisconnected(workspace: workspace, by: actor)
+}
+
+rule ChooseTeamsNotifyEvents {
+    when: ChooseTeamsNotifyEvents(actor, workspace, events)
+    requires: workspace.has_pm(actor)
+    ensures: workspace.teams_notify_events = events
+    ensures: workspace.updated_at = now
+    ensures: WorkspaceSettingsChanged(workspace: workspace, by: actor)
+}
+
+rule SetPublicSubscriberDomains {
+    when: SetPublicSubscriberDomains(actor, workspace, domains_text)
+    requires: workspace.has_pm(actor)
+    -- black box: comma-separated, lower-cased, exact domains (subdomains listed separately)
+    ensures: workspace.teams_public_subscriber_domains = normalise_domains(domains_text)
+    ensures: workspace.updated_at = now
+    ensures: WorkspaceSettingsChanged(workspace: workspace, by: actor)
+}
+
+-- Teams sign-in address (self-service) -------------------------------------
+
+-- Any member declares their own Microsoft sign-in address for the workspace
+-- they are currently in. Blank turns off their Teams @mentions.
+rule SetTeamsAddress {
+    when: SetTeamsAddress(actor, membership, address?)
+    let selection = WorkspaceSelection{user: actor}
+    let clean = lower(trim(address ?? ""))
+    requires: membership.user = actor
+    -- Stale-form guard: the address applies only to the workspace the user is in now.
+    requires: exists selection and selection.workspace = membership.workspace
+    requires: clean = "" or is_valid_sign_in_address(clean)   -- black box: email shape, no markup characters
+    ensures:
+        if clean = "":
+            membership.teams_upn = null
+        else:
+            membership.teams_upn = clean
+}
+
+-- People -------------------------------------------------------------------
+
+rule CreatePerson {
+    when: CreatePerson(actor, workspace, name)
+    requires: workspace.has_pm(actor)
+    requires: trim(name) != ""
+    ensures:
+        let person = Person.created(
+            workspace: workspace,
+            user: null,
+            name: trim(name),
+            teams: {},
+            created_at: now
+        )
+        PersonCreated(person: person, by: actor)
+}
+
+-- A blank new name keeps the current name.
+rule RenamePerson {
+    when: RenamePerson(actor, person, new_name)
+    let clean = trim(new_name)
+    let old_name = person.name
+    requires: person.workspace.has_pm(actor)
+    ensures:
+        if clean != "" and clean != old_name:
+            person.name = clean
+            PersonRenamed(person: person, from: old_name, by: actor)
+}
+
+-- Deleting a person removes them from every task and project they were on
+-- and revokes any outstanding invitation. Deleting a person who has an account
+-- also removes that user's membership, so they lose access to the workspace;
+-- the workspace's last PM cannot be deleted. (display_name(user) is a black
+-- box: the user's full name, falling back to the username.)
+rule DeletePerson {
+    when: DeletePerson(actor, person)
+    requires: person.workspace.has_pm(actor)
+    let membership = Membership{user: person.user, workspace: person.workspace}
+    requires: not (exists membership and membership.role = pm and person.workspace.pms.count = 1)
+    ensures:
+        if exists membership:
+            MemberRemoved(membership: membership, workspace: person.workspace, by: actor)
+            not exists membership
+    ensures:
+        for task in planning/Tasks where person in assignees:
+            task.assignees.remove(person)
+        for project in planning/Projects where person in responsible_people:
+            project.responsible_people.remove(person)
+        for invitation in person.invitations:
+            not exists invitation
+        PersonDeleted(person: person, workspace: person.workspace, by: actor)
+        not exists person
+}
+
+-- Only teams of the person's own workspace are kept; others are ignored.
+rule SetPersonTeams {
+    when: SetPersonTeams(actor, person, requested_teams)
+    requires: person.workspace.has_pm(actor)
+    let accepted = requested_teams where workspace = person.workspace
+    let before = person.teams
+    ensures: person.teams = accepted
+    ensures:
+        if accepted != before:
+            PersonTeamsChanged(person: person, by: actor)
+}
+
+-- Roles --------------------------------------------------------------------
+
+-- A workspace always keeps at least one PM: the last PM cannot be demoted.
+-- PMs may demote themselves while another PM exists.
+-- src/actions/manage_people.py:103
+rule ChangeMemberRole {
+    when: ChangeMemberRole(actor, membership, new_role)
+    requires: membership.workspace.has_pm(actor)
+    requires:
+        not (membership.role = pm
+             and new_role = member
+             and membership.workspace.pms.count = 1)
+    let old_role = membership.role
+    ensures:
+        if new_role != old_role:
+            membership.role = new_role
+            MemberRoleChanged(membership: membership, from: old_role, to: new_role, by: actor)
+
+    @guidance
+        -- The web UI changes roles through the person row (ChangePersonRole);
+        -- memberships without a Person can only be changed through the MCP
+        -- interface, which is out of scope here.
+}
+
+rule ChangePersonRole {
+    when: ChangePersonRole(actor, person, new_role)
+    requires: person.has_account
+    let membership = Membership{user: person.user, workspace: person.workspace}
+    requires: exists membership
+    ensures: ChangeMemberRole(actor: actor, membership: membership, new_role: new_role)
+}
+
+-- Invitations --------------------------------------------------------------
+
+-- Only people without an account can be invited. Asking again always issues
+-- a fresh link and revokes the earlier one, so a person has at most one.
+rule RequestPersonInvitation {
+    when: RequestPersonInvitation(actor, person)
+    requires: person.workspace.has_pm(actor)
+    requires: not person.has_account
+    ensures:
+        for old in person.invitations:
+            not exists old
+        let invitation = Invitation.created(
+            workspace: person.workspace,
+            person: person,
+            created_at: now,
+            expires_at: now + config.invitation_validity
+        )
+        PersonInvited(person: person, invitation: invitation, by: actor)
+}
+
+-- Whoever holds an unexpired link can accept it, once, either by registering
+-- a new account or by signing in with an existing one (for example someone
+-- already in another workspace). Either way the account is linked to the
+-- invitation's person automatically, with no separate confirmation step: it
+-- joins as a member, the workspace becomes current, and the link is used up.
+-- An account that is already a member of the workspace cannot accept.
+rule InviteeJoinsWorkspace {
+    when: InviteeAcceptsInvitation(invitation, new_user)
+    let person = invitation.person
+    requires: not invitation.is_expired
+    requires: person.user = null
+    requires: not exists Membership{user: new_user, workspace: invitation.workspace}
+    ensures:
+        let membership = Membership.created(
+            user: new_user,
+            workspace: invitation.workspace,
+            role: member,
+            workload_participation: inherit,
+            workload_snoozed_until: null,
+            teams_upn: null,
+            created_at: now
+        )
+        person.user = new_user
+        not exists invitation
+        WorkspaceSelected(user: new_user, workspace: invitation.workspace)
+        MemberJoined(membership: membership, person: person, via: invitation)
+}
+
+-- Teams --------------------------------------------------------------------
+
+rule CreateTeam {
+    when: CreateTeam(actor, workspace, name)
+    let clean = trim(name)
+    requires: workspace.has_pm(actor)
+    requires: clean != ""
+    requires: not workspace.teams.any(t => lower(t.name) = lower(clean))
+    ensures:
+        let team = Team.created(workspace: workspace, name: clean, created_at: now)
+        TeamCreated(team: team, by: actor)
+}
+
+-- A blank new name keeps the existing name, as for people (RenamePerson).
+rule RenameTeam {
+    when: RenameTeam(actor, team, new_name)
+    let clean = trim(new_name)
+    let old_name = team.name
+    requires: team.workspace.has_pm(actor)
+    requires: not team.workspace.teams.any(t => t != team and lower(t.name) = lower(clean))
+    ensures:
+        if clean != "" and clean != old_name:
+            team.name = clean
+            TeamRenamed(team: team, from: old_name, by: actor)
+}
+
+rule DeleteTeam {
+    when: DeleteTeam(actor, team)
+    requires: team.workspace.has_pm(actor)
+    ensures:
+        for p in team.members:
+            p.teams.remove(team)
+        TeamDeleted(team: team, workspace: team.workspace, by: actor)
+        not exists team
+}
+
+------------------------------------------------------------
+-- Invariants
+------------------------------------------------------------
+
+invariant OneMembershipPerUserPerWorkspace {
+    for a in Memberships:
+        for b in Memberships:
+            a != b and a.user = b.user implies a.workspace != b.workspace
+}
+
+-- Holds through in-app role changes; Django admin can still break it.
+invariant EveryWorkspaceHasAPM {
+    for w in Workspaces:
+        w.pms.count >= 1
+}
+
+invariant TeamNamesUniquePerWorkspaceIgnoringCase {
+    for a in Teams:
+        for b in Teams:
+            a != b and a.workspace = b.workspace implies lower(a.name) != lower(b.name)
+}
+
+-- Every member is represented by exactly one Person in the workspace, and a
+-- Person's account always belongs to a member there.
+invariant OnePersonPerMember {
+    for m in Memberships:
+        (People where workspace = m.workspace and user = m.user).count = 1
+}
+
+invariant LinkedPeopleAreMembers {
+    for p in People:
+        p.user != null implies exists Membership{user: p.user, workspace: p.workspace}
+}
+
+invariant PersonTeamsShareWorkspace {
+    for p in People:
+        p.teams.all(t => t.workspace = p.workspace)
+}
+
+invariant InvitationPersonSharesWorkspace {
+    for i in Invitations:
+        i.person.workspace = i.workspace
+}
+
+invariant PublicRoadmapLinksUnique {
+    for a in Workspaces:
+        for b in Workspaces:
+            a != b and a.public_roadmap_token != null
+                implies a.public_roadmap_token != b.public_roadmap_token
+}
+
+invariant EnabledRoadmapHasLink {
+    for w in Workspaces:
+        w.public_roadmap_enabled implies w.public_roadmap_token != null
+}
+
+invariant CheckinIntervalInRange {
+    for w in Workspaces:
+        w.workload_checkin_interval_days >= config.min_workload_checkin_interval_days
+        and w.workload_checkin_interval_days <= config.max_workload_checkin_interval_days
+}
+
+------------------------------------------------------------
+-- Actor Declarations
+------------------------------------------------------------
+
+-- A workspace manager.
+actor PM {
+    within: Workspace
+    identified_by: User where Membership{user: this, workspace: within}.role = pm
+}
+
+-- Any member of the workspace, whatever their role. PMs are also Members;
+-- role-specific permissions are layered on top (PM, or project/task-level
+-- checks in planning.allium).
+actor Member {
+    within: Workspace
+    identified_by: User where exists Membership{user: this, workspace: within}
+}
+
+-- An anonymous visitor following a public roadmap link.
+actor Visitor {
+    identified_by: Browser where is_signed_in = false
+}
+
+------------------------------------------------------------
+-- Surfaces
+------------------------------------------------------------
+
+-- Any signed-in user: list own workspaces, switch, create a new one.
+surface WorkspaceSwitcher {
+    facing account: User
+
+    let own_memberships = Memberships where user = account
+
+    exposes:
+        for m in own_memberships:
+            m.workspace.name
+
+    provides:
+        CreateWorkspace(account, requested_name?)
+        for m in own_memberships:
+            SwitchWorkspace(account, m.workspace)
+}
+
+surface WorkspaceGeneralSettings {
+    facing pm: PM
+    context workspace: Workspace
+
+    exposes:
+        workspace.name
+        workspace.prompt_milestone_move_reason
+
+    provides:
+        RenameWorkspace(pm, workspace, new_name)
+        SetMilestoneMoveReasonPrompt(pm, workspace, enabled)
+        DeleteWorkspace(pm, workspace, confirmation)
+}
+
+-- The only place people and teams are listed. Members have no directory of
+-- their own: they see people only where they appear in the work (assignees,
+-- responsible people, the chart's team filter).
+surface PeopleAndTeamsSettings {
+    facing pm: PM
+    context workspace: Workspace
+
+    exposes:
+        for person in workspace.people:
+            person.name
+            person.teams
+            person.user.username when person.has_account
+        for m in workspace.memberships:
+            m.role
+            m.workload_participation
+        for team in workspace.teams:
+            team.name
+
+    provides:
+        CreatePerson(pm, workspace, name)
+        CreateTeam(pm, workspace, name)
+        for person in workspace.people:
+            RenamePerson(pm, person, new_name)
+            DeletePerson(pm, person)
+            SetPersonTeams(pm, person, requested_teams)
+            RequestPersonInvitation(pm, person) when not person.has_account
+            ChangePersonRole(pm, person, new_role) when person.has_account
+        for team in workspace.teams:
+            RenameTeam(pm, team, new_name)
+            DeleteTeam(pm, team)
+
+    @guarantee InvitationLinkIsSensitive
+        -- Requesting an invitation reveals a link that lets anyone holding
+        -- it join the workspace; it is shown only to PMs.
+}
+
+surface PublicRoadmapSettings {
+    facing pm: PM
+    context workspace: Workspace
+
+    exposes:
+        workspace.public_roadmap_enabled
+        workspace.public_roadmap_token when workspace.public_roadmap_enabled
+        workspace.public_roadmap_title
+        workspace.public_roadmap_description
+        workspace.public_roadmap_display_title
+
+    provides:
+        EnablePublicRoadmap(pm, workspace) when not workspace.public_roadmap_enabled
+        DisablePublicRoadmap(pm, workspace) when workspace.public_roadmap_enabled
+        UpdatePublicRoadmapDetails(pm, workspace, title, description)
+        RegeneratePublicRoadmapLink(pm, workspace)
+}
+
+surface TeamsNotificationSettings {
+    facing pm: PM
+    context workspace: Workspace
+
+    exposes:
+        workspace.is_teams_connected
+        workspace.teams_notify_events
+        workspace.teams_public_subscriber_domains
+
+    provides:
+        ConnectTeamsWebhook(pm, workspace, url)
+        DisconnectTeamsWebhook(pm, workspace) when workspace.is_teams_connected
+        ChooseTeamsNotifyEvents(pm, workspace, events)
+        SetPublicSubscriberDomains(pm, workspace, domains_text)
+
+    @guarantee WebhookUrlNeverRevealed
+        -- A saved webhook URL is treated like a password: it is never shown
+        -- back, only whether a channel is connected.
+}
+
+-- Self-service profile, scoped to the current workspace.
+surface MyWorkspaceProfile {
+    facing member: Member
+    context workspace: Workspace
+
+    let membership = Membership{user: member, workspace: workspace}
+
+    exposes:
+        membership.role
+        membership.teams_upn
+
+    provides:
+        SetTeamsAddress(member, membership, address?)
+}
+
+-- Landing page of an invitation link; requires no sign-in.
+surface InvitationLanding {
+    -- `invitee` is unused but kept for readability (baselined).
+    facing invitee: Browser
+    context invitation: Invitation
+
+    exposes:
+        invitation.workspace.name
+
+    provides:
+        InviteeAcceptsInvitation(invitation, new_user) when not invitation.is_expired
+
+    @guidance
+        -- The invitee either chooses a username and password for a new
+        -- account, or signs in with an existing one; someone already signed in
+        -- accepts with their current account. Account creation and sign-in are
+        -- authentication concerns outside this spec.
+}
+
+-- Entry point of a published roadmap. Roadmap content and following are
+-- specified in planning.allium and notifications.allium.
+surface PublicRoadmapEntry {
+    facing visitor: Visitor
+    context workspace: Workspace where public_roadmap_enabled
+
+    exposes:
+        workspace.public_roadmap_display_title
+        workspace.public_roadmap_description
+
+    @guarantee ReachableOnlyThroughCurrentLink
+        -- The roadmap is reachable only through the workspace's current
+        -- public link while publishing is enabled; regenerated or disabled
+        -- links show nothing.
+}
+
+------------------------------------------------------------
+-- Open Questions
+------------------------------------------------------------

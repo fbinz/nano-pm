@@ -1,0 +1,661 @@
+-- allium: 3
+-- workload.allium
+
+-- Scope: self-reported workload mix (percentage shares, never hours) within a
+--   workspace: who must report, recurring check-ins and snoozing, the shape of
+--   an immutable report snapshot, category management by PMs, and the
+--   PM-only workload overview.
+-- Includes: WorkloadCategory, WorkloadReport, WorkloadAllocation,
+--   WorkloadProjectAllocation; eligibility (can_report_workload); check-in
+--   cadence; PM settings and participation overrides.
+-- Excludes:
+--   - GitLab integration
+--   - MCP interface (it exposes the same workload actions to agents)
+--   - Retired Idea model
+--   - UI view state: donut/heatmap geometry, colours, layout, sorting, toasts
+--   - i18n (category default names are translated at creation time)
+--   - Django admin
+--   - Demo/seed management commands
+--   - Task-assignment resource charts (src/interfaces/web/resources.py is not
+--     about workload reporting)
+-- Entities owned elsewhere: workspace/User, workspace/Workspace,
+--   workspace/Membership, workspace/Person, workspace/Team (workspace.allium);
+--   planning/Project (planning.allium).
+
+use "./workspace.allium" as workspace
+use "./planning.allium" as planning
+
+------------------------------------------------------------
+-- Value Types
+------------------------------------------------------------
+
+-- One entered category share in a submission. A blank entry has no percentage.
+-- Element type of SubmitWorkloadEstimate's category_shares; like ProjectShare it
+-- is reported as unused because trigger parameters cannot be typed (baselined).
+value CategoryShare {
+    category: WorkloadCategory
+    percentage: Integer?
+}
+
+-- One entered project share, attributed inside a project-capable category.
+value ProjectShare {
+    category: WorkloadCategory
+    project: planning/Project
+    percentage: Integer?
+}
+
+------------------------------------------------------------
+-- Entities and Variants
+------------------------------------------------------------
+
+-- A bucket of work a reporter splits their time across (e.g. Maintenance,
+-- Project work, Meetings). Configured per workspace by PMs. Categories are
+-- never deleted, only archived, so report history always keeps its category.
+entity WorkloadCategory {
+    workspace: workspace/Workspace
+    name: String
+    order: Integer                  -- display position: appended at creation, then set by PMs
+    active: Boolean                 -- false = archived: hidden from new estimates
+    supports_projects: Boolean      -- share may be broken down by project
+
+    allocations: WorkloadAllocation with category = this
+}
+
+-- An immutable snapshot of one reporter's workload mix at a point in time.
+-- Every save or review creates a new report; earlier reports are history.
+-- Nobody can edit, withdraw or delete a report, and reports are kept for
+-- ever: a mistake is corrected by submitting a new report.
+entity WorkloadReport {
+    workspace: workspace/Workspace
+    user: workspace/User?           -- absent once the user account is deleted
+    user_label: String              -- reporter's name frozen at submission
+    reviewed_at: Timestamp          -- when the reporter last confirmed this mix
+
+    allocations: WorkloadAllocation with report = this
+
+    total_percentage: sum(allocations, a => a.percentage)
+    -- A fixed threshold, independent of the check-in interval (intended).
+    is_outdated: reviewed_at + config.outdated_after < now
+}
+
+-- One category's share within a report. Category name and project capability
+-- are copied in, so the snapshot survives category edits and deletion.
+entity WorkloadAllocation {
+    report: WorkloadReport
+    category: WorkloadCategory?     -- absent only for categories deleted before deletion was retired
+    category_label: String
+    supports_projects: Boolean
+    percentage: Integer
+
+    projects: WorkloadProjectAllocation with allocation = this
+
+    attributed_percentage: sum(projects, p => p.percentage)
+    unspecified_percentage: percentage - attributed_percentage
+
+    invariant PercentageRange {
+        percentage >= 0 and percentage <= 100
+    }
+
+    invariant ProjectsWithinCategoryShare {
+        attributed_percentage <= percentage
+    }
+
+    invariant ProjectsOnlyWhereSupported {
+        not supports_projects implies projects.count = 0
+    }
+}
+
+-- Part of a category share attributed to a specific project. The project name
+-- is copied in, so the snapshot survives project deletion.
+entity WorkloadProjectAllocation {
+    allocation: WorkloadAllocation
+    project: planning/Project?      -- absent once the project is deleted or leaves the workspace
+    project_label: String
+    percentage: Integer
+
+    -- Zero-valued project shares are never stored.
+    invariant PositiveProjectShare {
+        percentage >= 1 and percentage <= 100
+    }
+}
+
+------------------------------------------------------------
+-- Config
+------------------------------------------------------------
+
+config {
+    checkin_snooze_duration: Duration = 7.days     -- "Remind me next week"
+    outdated_after: Duration = 90.days             -- report flagged as outdated
+    min_checkin_interval_days: Integer = 1
+    max_checkin_interval_days: Integer = 365
+    category_name_max_length: Integer = 100
+    dashboard_months: Integer = 12                 -- overview timeline span, incl. current month
+    history_limit: Integer = 20                    -- reports listed per history view
+}
+
+------------------------------------------------------------
+-- Rules
+------------------------------------------------------------
+
+-- Eligibility -----------------------------------------------
+--
+-- Eligibility is workspace/Membership.can_report_workload (declared in
+-- workspace.allium): the workspace switch gates everything; an explicit
+-- per-member override (included/exempt) beats the role default; otherwise PMs
+-- follow workload_pms_included (default off) and members follow
+-- workload_members_included (default on). It is used by every reporter rule
+-- and by actor WorkloadReporter.
+-- -- src/data/models/membership.py:48-56
+
+-- Other black box functions used below:
+--   sum(collection, f)           -- total of f over the collection (empty = 0)
+--   filter(collection, pred)     -- elements satisfying pred
+--   length(s), trim(s)           -- string length / surrounding whitespace removed
+--   share_for(shares, c)         -- entered percentage for category c; 0 when absent or blank
+--   latest_report(ws, user)      -- the user's most recently submitted report in ws, or null
+--   report_history(ws, user)     -- the user's reports in ws, newest first, up to config.history_limit
+--   recent_reports(ws, n)        -- the n most recent reports in ws from anyone
+--   suggested_projects(ws, user) -- open projects in ws where the user's Person is a
+--                                   responsible person, or an assignee of a task whose
+--                                   start <= today < end
+--   average_latest_mix(ws, ms)   -- see WorkloadOverview
+--   monthly_mix(ws, ms, months)  -- see WorkloadOverview
+
+-- Workspace settings ----------------------------------------
+
+-- A PM changes one or more workload settings. Only the settings supplied
+-- change; others keep their stored values.
+rule UpdateWorkloadSettings {
+    when: UpdateWorkloadSettings(actor, ws, enabled?, checkin_enabled?, members_included?, pms_included?, checkin_interval_days?)
+
+    let membership = workspace/Membership{user: actor, workspace: ws}
+
+    requires: exists membership
+    requires: membership.role = pm
+    requires:
+        checkin_interval_days = null
+        or (checkin_interval_days >= config.min_checkin_interval_days
+            and checkin_interval_days <= config.max_checkin_interval_days)
+
+    ensures:
+        if enabled != null: ws.workload_enabled = enabled
+        if checkin_enabled != null: ws.workload_checkin_enabled = checkin_enabled
+        if members_included != null: ws.workload_members_included = members_included
+        if pms_included != null: ws.workload_pms_included = pms_included
+        if checkin_interval_days != null: ws.workload_checkin_interval_days = checkin_interval_days
+    ensures: WorkloadSettingsSaved(workspace: ws, actor: actor)
+}
+
+-- A workspace with workload enabled and no categories at all gets three
+-- starter categories. Categories are never deleted, so in effect this
+-- happens once, on the first save with workload enabled.
+-- -- src/actions/manage_workload.py:74-93
+rule SeedDefaultWorkloadCategories {
+    when: WorkloadSettingsSaved(ws, actor)
+
+    let existing = WorkloadCategories where workspace = ws
+
+    requires: ws.workload_enabled
+    requires: existing.count = 0
+
+    ensures:
+        WorkloadCategory.created(workspace: ws, name: "Maintenance", order: 0, active: true, supports_projects: false)
+        WorkloadCategory.created(workspace: ws, name: "Project work", order: 1, active: true, supports_projects: true)
+        WorkloadCategory.created(workspace: ws, name: "Meetings", order: 2, active: true, supports_projects: false)
+}
+
+-- A PM overrides whether a specific member reports workload, their own
+-- participation included, and also while workload is disabled.
+rule SetWorkloadParticipation {
+    when: SetWorkloadParticipation(actor, target, participation)
+
+    let membership = workspace/Membership{user: actor, workspace: target.workspace}
+
+    requires: exists membership
+    requires: membership.role = pm
+    requires: participation in {inherit, included, exempt}
+
+    let previous = target.workload_participation
+    ensures: target.workload_participation = participation
+    ensures: WorkloadParticipationChanged(membership: target, from: previous, actor: actor)
+}
+
+-- Category management (PM only) -----------------------------
+
+rule CreateWorkloadCategory {
+    when: CreateWorkloadCategory(actor, ws, new_name, active, supports_projects)
+
+    let membership = workspace/Membership{user: actor, workspace: ws}
+    let existing = WorkloadCategories where workspace = ws
+    let name = trim(new_name)
+
+    requires: exists membership
+    requires: membership.role = pm
+    requires: length(name) >= 1 and length(name) <= config.category_name_max_length
+    requires: not exists WorkloadCategory{workspace: ws, name: name}
+
+    -- Appended after the existing categories.
+    ensures:
+        let category = WorkloadCategory.created(
+            workspace: ws,
+            name: name,
+            order: existing.count,
+            active: active,
+            supports_projects: supports_projects
+        )
+        WorkloadCategoryCreated(category: category, actor: actor)
+}
+
+-- Renaming, archiving/restoring (active) and toggling project breakdown.
+-- Existing report snapshots keep their copied label and capability.
+rule UpdateWorkloadCategory {
+    when: UpdateWorkloadCategory(actor, category, new_name, active, supports_projects)
+
+    let membership = workspace/Membership{user: actor, workspace: category.workspace}
+    let name = trim(new_name)
+    let clash = WorkloadCategory{workspace: category.workspace, name: name}
+
+    requires: exists membership
+    requires: membership.role = pm
+    requires: length(name) >= 1 and length(name) <= config.category_name_max_length
+    requires: not exists clash or clash = category
+
+    ensures: category.name = name
+    ensures: category.active = active
+    ensures: category.supports_projects = supports_projects
+    ensures: WorkloadCategoryUpdated(category: category, actor: actor)
+}
+
+-- A PM puts all of the workspace's categories (archived ones included) in a
+-- new order. Positions are renumbered from 0, so they never collide.
+rule ReorderWorkloadCategories {
+    when: ReorderWorkloadCategories(actor, ws, requested)
+
+    let membership = workspace/Membership{user: actor, workspace: ws}
+    let existing = WorkloadCategories where workspace = ws
+
+    requires: exists membership
+    requires: membership.role = pm
+    requires: requested.all(c => c in existing)
+    requires: requested.unique.count = existing.count
+
+    ensures:
+        for c in requested:
+            c.order = position_in(requested, c)
+    ensures: WorkloadCategoriesReordered(workspace: ws, actor: actor)
+}
+
+-- Reporting -------------------------------------------------
+
+-- A reporter records a new workload mix, either from their workload page or
+-- from the check-in dialog (checkin = true). The report covers every active
+-- category; project shares are only kept where non-zero.
+rule SubmitWorkloadEstimate {
+    when: SubmitWorkloadEstimate(reporter, ws, category_shares, project_shares, checkin)
+
+    let membership = workspace/Membership{user: reporter, workspace: ws}
+    let active_categories = WorkloadCategories where workspace = ws and active
+    let open_projects = planning/Projects where workspace = ws and completed_at = null
+
+    requires: exists membership
+    requires: membership.can_report_workload
+
+    -- Only currently offered categories and open projects may be referenced.
+    requires: category_shares.all(s => s.category in active_categories)
+    requires: project_shares.all(p =>
+        p.category in active_categories
+        and p.category.supports_projects
+        and p.project in open_projects)
+
+    -- Whole-number percentages between 0 and 100.
+    requires: category_shares.all(s => s.percentage = null or (s.percentage >= 0 and s.percentage <= 100))
+    requires: project_shares.all(p => p.percentage = null or (p.percentage >= 0 and p.percentage <= 100))
+
+    -- A check-in demands an explicit value for every active category and for
+    -- every project the reporter chose to break out. Outside a check-in, blank
+    -- values count as 0 (intended).
+    requires: checkin implies active_categories.all(c =>
+        category_shares.any(s => s.category = c and s.percentage != null))
+    requires: checkin implies project_shares.all(p => p.percentage != null)
+
+    -- The category mix is a complete split of the reporter's work.
+    requires: sum(category_shares, s => s.percentage ?? 0) = 100
+
+    -- Project breakdown never exceeds its category share.
+    requires: active_categories.all(c =>
+        sum(filter(project_shares, p => p.category = c), p => p.percentage ?? 0)
+            <= share_for(category_shares, c))
+
+    ensures:
+        let report = WorkloadReport.created(
+            workspace: ws,
+            user: reporter,
+            user_label: reporter.username,
+            reviewed_at: now
+        )
+        for c in active_categories:
+            let allocation = WorkloadAllocation.created(
+                report: report,
+                category: c,
+                category_label: c.name,
+                supports_projects: c.supports_projects,
+                percentage: share_for(category_shares, c)
+            )
+            for p in project_shares where category = c and percentage > 0:
+                WorkloadProjectAllocation.created(
+                    allocation: allocation,
+                    project: p.project,
+                    project_label: p.project.name,
+                    percentage: p.percentage
+                )
+    -- Any report, from the check-in or not, clears a snooze.
+    ensures: membership.workload_snoozed_until = null
+}
+
+-- "Still accurate": the reporter reconfirms their previous mix unchanged.
+-- Only possible while the active categories are exactly those the previous
+-- report covers; once a category was added or archived, the
+-- reporter must submit a fresh report. The previous snapshot is copied
+-- verbatim with a fresh reviewed_at; project links survive only for projects
+-- still in this workspace.
+rule ReviewWorkloadEstimate {
+    when: ReviewWorkloadEstimate(reporter, ws)
+
+    let membership = workspace/Membership{user: reporter, workspace: ws}
+    let previous = latest_report(ws, reporter)
+    let active_now = WorkloadCategories where workspace = ws and active
+
+    requires: exists membership
+    requires: membership.can_report_workload
+    requires: previous != null
+    requires: active_now.all(c => previous.allocations.any(a => a.category = c))
+    requires: previous.allocations.all(a => a.category in active_now)
+
+    -- Reconfirming counts as reporting: it clears a snooze.
+    ensures: membership.workload_snoozed_until = null
+
+    ensures:
+        let report = WorkloadReport.created(
+            workspace: ws,
+            user: reporter,
+            user_label: reporter.username,
+            reviewed_at: now
+        )
+        for old in previous.allocations:
+            let allocation = WorkloadAllocation.created(
+                report: report,
+                category: old.category,
+                category_label: old.category_label,
+                supports_projects: old.supports_projects,
+                percentage: old.percentage
+            )
+            for p in old.projects:
+                if p.project != null and p.project.workspace = ws:
+                    WorkloadProjectAllocation.created(
+                        allocation: allocation,
+                        project: p.project,
+                        project_label: p.project_label,
+                        percentage: p.percentage
+                    )
+                else:
+                    WorkloadProjectAllocation.created(
+                        allocation: allocation,
+                        project: null,
+                        project_label: p.project_label,
+                        percentage: p.percentage
+                    )
+}
+
+-- "Remind me next week": suppresses the check-in dialog for a fixed period.
+-- Only possible while a check-in is due (same conditions as WorkloadCheckIn).
+rule SnoozeWorkloadCheckIn {
+    when: SnoozeWorkloadCheckIn(reporter, ws)
+
+    let membership = workspace/Membership{user: reporter, workspace: ws}
+    let latest = latest_report(ws, reporter)
+    let active_categories = WorkloadCategories where workspace = ws and active
+
+    requires: exists membership
+    requires: membership.can_report_workload
+    requires: ws.workload_checkin_enabled
+    requires: membership.workload_snoozed_until = null or membership.workload_snoozed_until <= now
+    requires: latest = null or latest.reviewed_at + ws.workload_checkin_interval_days * 1.day <= now
+    requires: active_categories.count > 0
+
+    ensures: membership.workload_snoozed_until = now + config.checkin_snooze_duration
+}
+
+------------------------------------------------------------
+-- Invariants
+------------------------------------------------------------
+
+invariant UniqueCategoryNamePerWorkspace {
+    for a in WorkloadCategories:
+        for b in WorkloadCategories:
+            a != b and a.workspace = b.workspace implies a.name != b.name
+}
+
+-- Every report is a complete split: fresh submissions must total 100 and
+-- reviews copy a report that already did.
+invariant ReportTotalsOneHundred {
+    for r in WorkloadReports:
+        r.total_percentage = 100
+}
+
+invariant OneAllocationPerCategoryPerReport {
+    for a in WorkloadAllocations:
+        for b in WorkloadAllocations:
+            a != b and a.report = b.report and a.category != null
+                implies a.category != b.category
+}
+
+invariant OneSharePerProjectPerAllocation {
+    for a in WorkloadProjectAllocations:
+        for b in WorkloadProjectAllocations:
+            a != b and a.allocation = b.allocation and a.project != null
+                implies a.project != b.project
+}
+
+invariant AllocationCategoryInReportWorkspace {
+    for a in WorkloadAllocations:
+        a.category != null implies a.category.workspace = a.report.workspace
+}
+
+------------------------------------------------------------
+-- Actor Declarations
+------------------------------------------------------------
+
+-- A workspace member who currently must report workload.
+actor WorkloadReporter {
+    within: workspace/Workspace
+    identified_by: workspace/User where
+        exists workspace/Membership{user: this, workspace: within}
+        and workspace/Membership{user: this, workspace: within}.can_report_workload
+}
+
+------------------------------------------------------------
+-- Surfaces
+------------------------------------------------------------
+
+-- PM configuration of workload reporting (workspace settings, workload section).
+surface WorkloadSettings {
+    facing pm: workspace/PM
+    context ws: workspace/Workspace
+
+    let categories = WorkloadCategories where workspace = ws
+    let memberships = workspace/Memberships where workspace = ws
+
+    exposes:
+        ws.workload_enabled
+        ws.workload_checkin_enabled when ws.workload_enabled
+        ws.workload_checkin_interval_days when ws.workload_enabled
+        ws.workload_members_included when ws.workload_enabled
+        ws.workload_pms_included when ws.workload_enabled
+        for c in categories:
+            c.name
+            c.order
+            c.active
+            c.supports_projects
+        for m in memberships:
+            m.user
+            m.role
+            m.workload_participation
+
+    provides:
+        UpdateWorkloadSettings(pm, ws, enabled?, checkin_enabled?, members_included?, pms_included?, checkin_interval_days?)
+        CreateWorkloadCategory(pm, ws, new_name, active, supports_projects)
+            when ws.workload_enabled
+        ReorderWorkloadCategories(pm, ws, requested)
+            when ws.workload_enabled
+        for c in categories:
+            UpdateWorkloadCategory(pm, c, new_name, active, supports_projects)
+                when ws.workload_enabled
+        for m in memberships:
+            SetWorkloadParticipation(pm, m, participation)
+                when ws.workload_enabled
+
+    @guidance
+        -- Participation is also editable per person from the People page; it
+        -- is the same SetWorkloadParticipation action. The UI hides everything
+        -- except the enable switch while workload is disabled, but the server
+        -- accepts these actions regardless.
+}
+
+-- A reporter's own workload page: current mix, history, editor.
+surface MyWorkload {
+    facing reporter: WorkloadReporter
+    context ws: workspace/Workspace
+
+    let latest = latest_report(ws, reporter)
+    let history = report_history(ws, reporter)
+    let active_categories = WorkloadCategories where workspace = ws and active
+    let open_projects = planning/Projects where workspace = ws and completed_at = null
+    -- Open projects where the reporter's Person is responsible, or is assignee
+    -- of a task in progress today. A hint only; any open project may be chosen.
+    let suggested = suggested_projects(ws, reporter)
+
+    exposes:
+        for c in active_categories:
+            c.name
+            c.supports_projects
+        open_projects
+        suggested
+        latest.reviewed_at when latest != null
+        latest.is_outdated when latest != null
+        for r in history:
+            r.reviewed_at
+            r.is_outdated
+            for a in r.allocations:
+                a.category_label
+                a.percentage
+                a.unspecified_percentage
+                for p in a.projects:
+                    p.project_label
+                    p.percentage
+
+    provides:
+        SubmitWorkloadEstimate(reporter, ws, category_shares, project_shares, false)
+        ReviewWorkloadEstimate(reporter, ws)
+            when latest != null
+                and active_categories.all(c => latest.allocations.any(a => a.category = c))
+                and latest.allocations.all(a => a.category in active_categories)
+
+    @guarantee OwnReportsOnly
+        -- A reporter sees only their own reports; aggregate and other people's
+        -- reports are visible to PMs only (WorkloadOverview).
+
+    @guidance
+        -- History shows at most config.history_limit reports. The editor is
+        -- pre-filled with the latest report's values.
+}
+
+-- The recurring check-in dialog, offered on full page loads anywhere in the app.
+surface WorkloadCheckIn {
+    facing reporter: WorkloadReporter
+    context ws: workspace/Workspace
+
+    let membership = workspace/Membership{user: reporter, workspace: ws}
+    let latest = latest_report(ws, reporter)
+    let active_categories = WorkloadCategories where workspace = ws and active
+    let is_due =
+        ws.workload_checkin_enabled
+        and (membership.workload_snoozed_until = null or membership.workload_snoozed_until <= now)
+        and (latest = null
+             or latest.reviewed_at + ws.workload_checkin_interval_days * 1.day <= now)
+        and active_categories.count > 0
+
+    exposes:
+        for c in active_categories:
+            c.name when is_due
+        latest.reviewed_at when is_due and latest != null
+
+    provides:
+        SubmitWorkloadEstimate(reporter, ws, category_shares, project_shares, true) when is_due
+        SnoozeWorkloadCheckIn(reporter, ws) when is_due
+
+    @guidance
+        -- The editor starts blank (previous values shown for reference only)
+        -- so the reporter enters a fresh estimate. Closing the dialog without
+        -- acting hides it for the rest of the browser session only; it is not
+        -- recorded server-side (intended: it is view state, not a domain
+        -- event). The dialog is never injected into live
+        -- in-page updates, and is not shown on the reporter's own workload page.
+}
+
+-- PM-only aggregate view of the workspace's workload mix.
+surface WorkloadOverview {
+    facing pm: workspace/PM
+    context ws: workspace/Workspace
+
+    let memberships = workspace/Memberships where workspace = ws
+    let participants = filter(memberships, m => m.can_report_workload)
+    let respondents = filter(participants, m => latest_report(ws, m.user) != null)
+    let participating_count = participants.count
+    let reported_count = respondents.count
+    -- Per category (a category without a record is keyed by its frozen label): the sum
+    -- of each respondent's latest share divided by reported_count; likewise
+    -- per project within a category. Non-participants are excluded.
+    let average_mix = average_latest_mix(ws, respondents)
+    -- For each of the last config.dashboard_months calendar months (current
+    -- month up to now): every current participant's latest report as of the
+    -- month end, averaged as above, with respondent count, participant count
+    -- and how many of those reports were older than config.outdated_after
+    -- at the month end.
+    let timeline = monthly_mix(ws, participants, config.dashboard_months)
+    let recent = recent_reports(ws, config.history_limit)
+
+    exposes:
+        participating_count
+        reported_count
+        average_mix
+        timeline
+        -- Heatmap: every member's latest category shares, flagged by eligibility.
+        for m in memberships:
+            m.user
+            m.workload_participation
+            latest_report(ws, m.user).allocations when latest_report(ws, m.user) != null
+        -- Latest reports across the whole workspace, from anyone, exempt and
+        -- former members included (intended: PMs see every report).
+        for r in recent:
+            r.user_label
+            r.reviewed_at
+            r.is_outdated
+
+    @guidance
+        -- The view can be narrowed to one team (members whose Person belongs
+        -- to that team) or one person; selecting a person also lists up to
+        -- config.history_limit of their past reports. Charts use current
+        -- membership, team and participation for every past month: these are
+        -- not a reconstruction of historical staffing. Snapshots describe a mix
+        -- of work, never measured capacity. The sidebar link is shown only while
+        -- workload is enabled.
+
+    @guarantee AvailableOnlyWhileEnabled
+        -- The overview exists only while ws.workload_enabled. While workload
+        -- is disabled, opening it shows nothing of the stored reports; the PM
+        -- is pointed to the workload settings instead.
+}
+
+------------------------------------------------------------
+-- Open Questions
+------------------------------------------------------------

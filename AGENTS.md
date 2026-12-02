@@ -143,6 +143,14 @@ DB, localStorage (sidebar width), or the patched fragment. Pure client-side
 state is fragile unless `nano.js` explicitly reapplies it after patches (for
 example multi-select outlines and Sortable bindings).
 
+## Allium specs
+
+`specs/*.allium` are behavioural specs distilled from the code. Check them with
+`just specs`, not plain `allium check`: the wrapper ignores known checker false
+positives listed in `specs/known-diagnostics.json`. Workarounds for checker bugs
+are explained in `specs/README.md`. Add a baseline entry only for a confirmed
+checker bug, with its reason, and never to hide a real spec problem.
+
 ## Other project notes
 
 - The app is workspace-scoped by `src/middleware/workspace.py`; use

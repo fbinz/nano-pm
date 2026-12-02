@@ -1,0 +1,1622 @@
+-- allium: 3
+-- notifications.allium
+
+-- Scope: what nano-pm records and announces about changes. Covers the
+--   workspace activity log (ActivityEvent) and the public milestone history
+--   derived from it; debounced per-project Microsoft Teams summaries of
+--   milestone changes (NotificationBatch / NotificationChange); the durable
+--   Teams outbox and its background delivery worker (TeamsDelivery);
+--   personal project follows by members (ProjectSubscription) and anonymous
+--   follows from the public roadmap (PublicProjectSubscription); and what the
+--   public roadmap shows to visitors.
+-- Includes: ActivityEvent, NotificationBatch, NotificationChange,
+--   ProjectSubscription, PublicProjectSubscription, TeamsDelivery; the Teams
+--   channel as an external delivery boundary.
+-- Settings fields (Workspace.teams_*, Workspace.public_roadmap_*,
+--   Membership.teams_upn) and the rules that change them are owned by
+--   workspace.allium; Project.public_roadmap_visible and milestone edits are
+--   owned by planning.allium; workload configuration by workload.allium. This
+--   spec responds to their triggers.
+-- Excludes:
+--   - GitLab integration, including GitLab-originated activity
+--     (gitlab.workflow.updated, gitlab.sync.requested) and the GitLab worker
+--   - MCP interface
+--   - The retired Idea model
+--   - Legacy Project.teams_webhook_url / Project.teams_notify_events (migration only)
+--   - The HTTP / Adaptive Card payload format, card size limits and wording
+--   - Logging, database-lock retry mechanics, process supervision
+--   - UI view state (pagination, dialogs, remembered follower email), i18n of
+--     activity summaries, the Django admin, demo/seed commands
+--   - ProjectJournalEntry (planning.allium)
+--
+-- Conventions:
+--   - Milestone dates are Timestamps at day granularity (as in planning.allium).
+--   - "Snapshot" identities (project_key, milestone_key) deliberately outlive
+--     the project or milestone they name, so pending summaries survive deletion.
+
+use "./workspace.allium" as workspace
+use "./planning.allium" as planning
+use "./workload.allium" as workload
+
+------------------------------------------------------------
+-- External Entities
+------------------------------------------------------------
+
+-- The Microsoft Teams channel behind a workspace's incoming webhook.
+-- nano-pm posts messages to it and observes only whether each post was
+-- accepted.
+external entity TeamsChannel {
+    destination: String       -- identity of the webhook (never the secret URL itself)
+}
+
+------------------------------------------------------------
+-- Value Types
+------------------------------------------------------------
+
+-- One field's change as recorded in the activity log. Long-text fields
+-- (descriptions, journal-style bodies, roadmap
+-- description, webhook URL) are recorded only as "changed".
+value FieldChange {
+    field: String
+    before: String?
+    after: String?
+    redacted: Boolean
+}
+
+-- What subscribers are told about a milestone; retained in full (including
+-- description) only while a summary is pending.
+value MilestoneSnapshot {
+    title: String
+    description: String
+    date: Timestamp
+    project_key: String
+    project_name: String
+    task_title: String?
+}
+
+-- One milestone's entry in a Teams message.
+value MilestoneNotice {
+    milestone_title: String
+    events: Set<workspace/TeamsNotifyEvent>   -- net events, used for the heading
+    changed_fields: Set<String>               -- e.g. new date with shift, previous title, new description, project from -> to
+    move_reason: String?                      -- shown only for net date moves
+    contributors: Set<String>
+}
+
+-- A message posted to the Teams channel. A summary normally produces one
+-- message; it is split into several when content or mentions exceed the
+-- channel's size limit, without dropping any milestone or recipient.
+value TeamsMessage {
+    project_name: String
+    notices: List<MilestoneNotice>
+    contributors: Set<String>
+    mentions: Set<String>                     -- Teams sign-in addresses @mentioned
+}
+
+------------------------------------------------------------
+-- Enumerations
+------------------------------------------------------------
+
+-- The audited actions. Keys are stable identifiers that the activity log and
+-- the public milestone history filter on.
+enum ActivityAction {
+    `workspace.created` | `workspace.updated`
+    | `workspace.public_roadmap.enabled` | `workspace.public_roadmap.disabled`
+    | `workspace.public_roadmap.updated` | `workspace.public_roadmap.regenerated`
+    | `person.created` | `person.updated` | `person.deleted` | `person.invited`
+    | `person.joined`
+    | `membership.updated`
+    | `team.created` | `team.updated` | `team.deleted`
+    | `project.created` | `project.updated` | `project.moved` | `project.completed`
+    | `project.reopened` | `project.deleted` | `project.subscription.updated`
+    | `task.created` | `task.updated` | `task.moved` | `task.resized`
+    | `tasks.bulk_moved` | `task.deleted`
+    | `dependency.created` | `dependency.deleted`
+    | `milestone.created` | `milestone.updated` | `milestone.moved` | `milestone.deleted`
+    | `workload_settings.updated` | `workload_participation.updated`
+    | `workload_category.created` | `workload_category.updated` | `workload_category.reordered`
+}
+
+-- How the Teams webhook answered a post (or why no answer was obtained).
+enum DeliveryOutcome {
+    accepted
+    | throttled              -- receiver asked us to slow down (may say when to retry)
+    | timed_out              -- receiver reported a request timeout
+    | server_error           -- receiver-side failure
+    | unreachable            -- network failure, no answer
+    | rejected               -- any other non-success answer, including redirects
+    | invalid_configuration  -- the saved webhook is no longer an acceptable Teams/Power Automate address
+    | worker_interrupted     -- the claim lapsed repeatedly without a recorded answer
+}
+
+------------------------------------------------------------
+-- Entities and Variants
+------------------------------------------------------------
+
+-- A durable, workspace-scoped audit trail entry. Written in the same
+-- transaction as the change it describes, so it exists exactly when the
+-- change committed.
+entity ActivityEvent {
+    workspace: workspace/Workspace
+    actor: workspace/User?          -- absent when no signed-in user acted or the account was removed
+    action: ActivityAction
+    subject_key: String?            -- identity of the changed object (absent for bulk changes)
+    subject_label: String           -- its name at the time of the change
+    changes: Set<FieldChange>
+    move_reason: String?            -- milestone moves only
+    affected_count: Integer?        -- bulk task moves only
+    -- Task and dependency changes only: how many other tasks the auto-cascade
+    -- shifted as a result. Absent when nothing cascaded. Cascaded tasks get
+    -- no entry of their own.
+    cascaded_count: Integer?
+    created_at: Timestamp
+
+    -- The only parts of the private trail a public roadmap may show.
+    public_changes: changes where field in {"title", "description", "date", "project"}
+    is_public_milestone_history:
+        action in {`milestone.created`, `milestone.updated`, `milestone.moved`}
+        and public_changes.count > 0
+
+    invariant LongTextNeverStored {
+        changes.all(c => is_long_text_field(c.field) implies (c.redacted and c.before = null and c.after = null))
+    }
+}
+
+-- A member's personal follow of a project. Mentions reach the member only if
+-- they have declared a Teams sign-in address for this workspace
+-- (workspace/Membership.teams_upn), their account is active, and the project
+-- is still listed (public, active and named). The follow itself stays, so
+-- mentions resume if the project is listed again.
+-- Unlike anonymous follows, personal follows keep notifying while the
+-- workspace's roadmap is unpublished: members cannot follow from inside the
+-- app (following is a roadmap feature), but an unpublished roadmap does not
+-- silence what they already follow. Intended.
+entity ProjectSubscription {
+    project: planning/Project
+    membership: workspace/Membership
+    created_at: Timestamp
+
+    mention_address:
+        if membership.user.is_active
+            and project.on_public_roadmap
+            and project.name != planning/config.default_project_name:
+            membership.teams_upn
+        else: null
+
+    invariant SameWorkspace {
+        membership.workspace = project.workspace
+    }
+}
+
+-- An anonymous follow from the public roadmap. Owned by the browser that
+-- created it (a private, long-lived follower key held by that browser), not by
+-- the address: the address is self-declared and never confirmed.
+entity PublicProjectSubscription {
+    project: planning/Project
+    follower: workspace/Browser
+    teams_email: String             -- normalised, lower-case
+    created_at: Timestamp
+
+    -- Checked when a summary is sent: public follows are only
+    -- mentioned while the roadmap is published, the project is still listed
+    -- on it, and the address's domain is (still) allowed.
+    mention_address:
+        if project.workspace.public_roadmap_enabled
+            and project.on_public_roadmap
+            and project.name != planning/config.default_project_name
+            and (project.workspace.teams_public_subscriber_domains.count = 0
+                 or email_domain(teams_email) in project.workspace.teams_public_subscriber_domains):
+            teams_email
+        else: null
+}
+
+-- The editable, debounced summary of one project's milestone changes for one
+-- Teams destination. Stays open while changes keep arriving; is frozen into
+-- outbox deliveries once it has been quiet for summary_quiet_period.
+entity NotificationBatch {
+    workspace: workspace/Workspace
+    project_key: String             -- identity of the project; survives project deletion
+    project_name: String            -- latest name, refreshed on every change
+    destination: String             -- the webhook the summary is addressed to
+    -- allium 3.7.2 reports 'cancelled' as never set here, because TeamsDelivery
+    -- also has a 'cancelled' status (allium-tools#18, regressed). Baselined in
+    -- known-diagnostics.json; keep the name, it matches the code.
+    status: open | materialized | cancelled
+    created_at: Timestamp
+    last_changed_at: Timestamp
+    send_after: Timestamp
+    closed_at: Timestamp when status = materialized | cancelled
+
+    changes: NotificationChange with batch = this
+    deliveries: TeamsDelivery with batch = this
+
+    reportable_changes: changes where is_reportable
+    -- `this.` because a bare `workspace.x` is read as the workspace/ import
+    -- alias (allium-tools#137).
+    destination_is_current:
+        this.workspace.teams_webhook_url != null
+        and destination_of(this.workspace.teams_webhook_url) = destination
+
+    transitions status {
+        open -> materialized
+        open -> cancelled
+        terminal: materialized, cancelled
+    }
+}
+
+-- The pending net change of one milestone inside an open summary. The
+-- baseline is the milestone as it was before the first pending change; the
+-- latest snapshot is how it looks now. Removed when the summary closes.
+entity NotificationChange {
+    batch: NotificationBatch
+    milestone_key: String
+    baseline: MilestoneSnapshot?    -- absent: milestone created while pending
+    latest: MilestoneSnapshot?      -- absent: milestone deleted while pending
+    latest_move_reason: String?
+    latest_move_actor: String?
+    latest_move_at: Timestamp?
+    contributors: Set<String>       -- display names of everyone who changed it
+    -- Projects whose followers are mentioned (accumulating: a milestone moved
+    -- between projects reaches both). Who follows them, and with which
+    -- address, is looked up only when the summary is sent.
+    audience: Set<planning/Project>
+    -- Mention addresses of the audience's followers as they were when each
+    -- change was recorded (accumulating). Used only for an audience project
+    -- deleted before the summary is sent, whose follows are gone by then.
+    followers_at_change: Set<String>
+
+    -- Resolved at send time: unfollowing or changing a Teams address during
+    -- the quiet period takes effect for this summary. A deleted project's
+    -- followers are still mentioned in the summary announcing its deletion.
+    recipients:
+        (ProjectSubscriptions where project in audience -> mention_address)
+        + (PublicProjectSubscriptions where project in audience -> mention_address)
+        + (if audience.any(p => not exists p): followers_at_change else: {})
+
+    -- black box: created if no baseline; deleted if no latest; otherwise
+    -- project_changed if the project differs, moved if the date differs,
+    -- updated if title or description differ. Both absent: nothing.
+    net_events: net_events_between(baseline, latest)
+    -- A change is announced only if its net effect includes an event kind
+    -- enabled for the workspace when the summary is sent (not when the change
+    -- was recorded). Reverted edits and milestones created then deleted
+    -- inside the window therefore vanish.
+    is_reportable: net_events.any(e => e in batch.workspace.teams_notify_events)
+}
+
+-- One message in the durable Teams outbox. Delivered at least once by a
+-- background worker; the message content is dropped once it is no longer
+-- needed (sent or cancelled).
+entity TeamsDelivery {
+    workspace: workspace/Workspace
+    batch: NotificationBatch?       -- cleared when the closed summary is pruned
+    destination: String
+    -- See NotificationBatch.status: the shared 'cancelled' value draws false
+    -- unwitnessed-transition warnings (allium-tools#18, regressed; baselined).
+    status: pending | sending | sent | failed | cancelled
+    message: TeamsMessage when status = pending | sending | failed
+    attempts: Integer
+    available_at: Timestamp
+    locked_until: Timestamp when status = sending
+    last_failure: DeliveryOutcome?
+    created_at: Timestamp
+    sent_at: Timestamp when status = sent
+
+    -- `this.` because a bare `workspace.x` is read as the workspace/ import
+    -- alias (allium-tools#137).
+    destination_is_current:
+        this.workspace.teams_webhook_url != null
+        and destination_of(this.workspace.teams_webhook_url) = destination
+
+    transitions status {
+        pending -> sending
+        pending -> cancelled
+        sending -> sent
+        sending -> pending
+        sending -> failed
+        sending -> cancelled
+        failed -> pending
+        terminal: sent, cancelled
+    }
+}
+
+------------------------------------------------------------
+-- Config
+------------------------------------------------------------
+
+config {
+    -- A summary is sent this long after its LAST change (no maximum wait).
+    -- Every collected change restarts it, including kinds that will not be
+    -- announced (intended).
+    summary_quiet_period: Duration = 15.minutes
+    -- A claimed delivery is reserved for one worker for this long.
+    delivery_lease: Duration = 5.minutes
+    -- Total posting attempts per delivery, including reclaims after a lapsed lease.
+    max_delivery_attempts: Integer = 5
+    -- Retry delay after the n-th failed attempt: retry_base_delay * 2^(n-1),
+    -- capped at retry_max_delay.
+    retry_base_delay: Duration = 30.seconds
+    retry_max_delay: Duration = 1.hour
+    -- A receiver-requested retry delay is honoured within these bounds.
+    throttle_min_delay: Duration = 1.second
+    throttle_max_delay: Duration = 1.day
+    -- Deliveries and closed summaries are deleted after this long.
+    notification_retention: Duration = 30.days
+    -- An anonymous follower's browser key (and so its ability to manage its
+    -- follows) lasts this long.
+    follower_key_lifetime: Duration = 365.days
+}
+
+------------------------------------------------------------
+-- Rules
+------------------------------------------------------------
+
+-- ===== Activity log: workspace slice ======================
+-- Each audited change in workspace.allium becomes one ActivityEvent.
+-- recorded_changes(subject) is a black box: the subject's fields changed by
+-- the triggering mutation as before/after pairs, with long-text fields
+-- redacted. The log records every change that actually changed something,
+-- from any interface, and never a save that changed nothing. Kept for ever:
+-- it is the workspace's permanent audit trail, with no retention limit.
+-- Removed members' past entries keep naming them.
+-- cascaded_count(space) is a black box: the number of tasks the auto-cascade
+-- shifted in the same change (planning/CascadeSchedule), or null if none.
+-- identity(x) is a black box: a stable String key for an entity that outlives
+-- its deletion. snapshot_of(milestone) is a black box: the milestone's current
+-- MilestoneSnapshot. planning.allium also uses both, when emitting MilestoneDeleted.
+
+rule RecordWorkspaceCreated {
+    when: workspace/WorkspaceCreated(space, by)
+    ensures: ActivityEvent.created(
+        workspace: space, actor: by, action: `workspace.created`,
+        subject_key: identity(space), subject_label: space.name,
+        changes: recorded_changes(space), created_at: now
+    )
+
+    @guidance
+        -- Every ActivityEvent is written inside the transaction of the change
+        -- it describes and is rolled back with it. This applies to all
+        -- Record* rules below.
+}
+
+rule RecordWorkspaceRenamed {
+    when: workspace/WorkspaceRenamed(space, from, by)
+    requires: from != space.name
+    ensures: ActivityEvent.created(
+        workspace: space, actor: by, action: `workspace.updated`,
+        subject_key: identity(space), subject_label: space.name,
+        changes: recorded_changes(space), created_at: now
+    )
+}
+
+-- Notify-event selection, public follower domains, move-reason prompt.
+rule RecordWorkspaceSettingsChanged {
+    when: workspace/WorkspaceSettingsChanged(space, by)
+    let changes = recorded_changes(space)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: space, actor: by, action: `workspace.updated`,
+        subject_key: identity(space), subject_label: space.name,
+        changes: changes, created_at: now
+    )
+}
+
+-- The webhook URL itself is never recorded, only that it changed.
+rule RecordTeamsWebhookConnected {
+    when: workspace/TeamsWebhookConnected(space, by)
+    let changes = recorded_changes(space)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: space, actor: by, action: `workspace.updated`,
+        subject_key: identity(space), subject_label: space.name,
+        changes: changes, created_at: now
+    )
+}
+
+rule RecordTeamsWebhookDisconnected {
+    when: workspace/TeamsWebhookDisconnected(space, by)
+    let changes = recorded_changes(space)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: space, actor: by, action: `workspace.updated`,
+        subject_key: identity(space), subject_label: space.name,
+        changes: changes, created_at: now
+    )
+}
+
+rule RecordPublicRoadmapEnabled {
+    when: workspace/PublicRoadmapEnabled(space, by)
+    let changes = recorded_changes(space)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: space, actor: by, action: `workspace.public_roadmap.enabled`,
+        subject_key: identity(space), subject_label: space.name,
+        changes: changes, created_at: now
+    )
+}
+
+rule RecordPublicRoadmapDisabled {
+    when: workspace/PublicRoadmapDisabled(space, by)
+    let changes = recorded_changes(space)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: space, actor: by, action: `workspace.public_roadmap.disabled`,
+        subject_key: identity(space), subject_label: space.name,
+        changes: changes, created_at: now
+    )
+}
+
+rule RecordPublicRoadmapDetailsUpdated {
+    when: workspace/PublicRoadmapDetailsUpdated(space, by)
+    let changes = recorded_changes(space)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: space, actor: by, action: `workspace.public_roadmap.updated`,
+        subject_key: identity(space), subject_label: space.name,
+        changes: changes, created_at: now
+    )
+}
+
+-- Regenerating always replaces the link, so it is always a real change
+-- ("regenerated"); the link's value is never stored.
+rule RecordPublicRoadmapLinkRegenerated {
+    when: workspace/PublicRoadmapLinkRegenerated(space, by)
+    ensures: ActivityEvent.created(
+        workspace: space, actor: by, action: `workspace.public_roadmap.regenerated`,
+        subject_key: identity(space), subject_label: space.name,
+        changes: recorded_changes(space), created_at: now
+    )
+}
+
+rule RecordPersonCreated {
+    when: workspace/PersonCreated(person, by)
+    ensures: ActivityEvent.created(
+        workspace: person.workspace, actor: by, action: `person.created`,
+        subject_key: identity(person), subject_label: person.name,
+        changes: recorded_changes(person), created_at: now
+    )
+}
+
+rule RecordPersonRenamed {
+    when: workspace/PersonRenamed(person, from, by)
+    requires: from != person.name
+    ensures: ActivityEvent.created(
+        workspace: person.workspace, actor: by, action: `person.updated`,
+        subject_key: identity(person), subject_label: person.name,
+        changes: recorded_changes(person), created_at: now
+    )
+}
+
+rule RecordPersonDeleted {
+    when: workspace/PersonDeleted(person, space, by)
+    ensures: ActivityEvent.created(
+        workspace: space, actor: by, action: `person.deleted`,
+        subject_key: identity(person), subject_label: person.name,
+        changes: recorded_changes(person), created_at: now
+    )
+}
+
+rule RecordPersonTeamsChanged {
+    when: workspace/PersonTeamsChanged(person, by)
+    let changes = recorded_changes(person)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: person.workspace, actor: by, action: `person.updated`,
+        subject_key: identity(person), subject_label: person.name,
+        changes: changes, created_at: now
+    )
+}
+
+-- Recorded against the member's Person when one is linked, else the membership.
+rule RecordMemberRoleChanged {
+    when: workspace/MemberRoleChanged(membership, from, to, by)
+    ensures: ActivityEvent.created(
+        workspace: membership.workspace, actor: by,
+        action: if has_linked_person(membership): `person.updated` else: `membership.updated`,
+        subject_key: identity(membership), subject_label: member_label(membership),
+        changes: recorded_changes(membership), created_at: now
+    )
+}
+
+-- Each request issues a fresh link, so it is always a real change.
+rule RecordPersonInvited {
+    when: workspace/PersonInvited(person, invitation, by)
+    ensures: ActivityEvent.created(
+        workspace: person.workspace, actor: by, action: `person.invited`,
+        subject_key: identity(person), subject_label: person.name,
+        changes: recorded_changes(person), created_at: now
+    )
+}
+
+-- The joining account is the actor; the event is recorded against the
+-- invitation's person, now linked to that account.
+rule RecordMemberJoined {
+    when: workspace/MemberJoined(membership, person, via)
+    ensures: ActivityEvent.created(
+        workspace: membership.workspace, actor: membership.user, action: `person.joined`,
+        subject_key: identity(person), subject_label: person.name,
+        changes: recorded_changes(person), created_at: now
+    )
+}
+
+rule RecordTeamCreated {
+    when: workspace/TeamCreated(team, by)
+    ensures: ActivityEvent.created(
+        workspace: team.workspace, actor: by, action: `team.created`,
+        subject_key: identity(team), subject_label: team.name,
+        changes: recorded_changes(team), created_at: now
+    )
+}
+
+rule RecordTeamRenamed {
+    when: workspace/TeamRenamed(team, from, by)
+    requires: from != team.name
+    ensures: ActivityEvent.created(
+        workspace: team.workspace, actor: by, action: `team.updated`,
+        subject_key: identity(team), subject_label: team.name,
+        changes: recorded_changes(team), created_at: now
+    )
+}
+
+rule RecordTeamDeleted {
+    when: workspace/TeamDeleted(team, space, by)
+    ensures: ActivityEvent.created(
+        workspace: space, actor: by, action: `team.deleted`,
+        subject_key: identity(team), subject_label: team.name,
+        changes: recorded_changes(team), created_at: now
+    )
+}
+
+-- ===== Activity log: planning slice (projects, tasks, dependencies) =====
+
+rule RecordProjectCreated {
+    when: planning/ProjectCreated(project, actor)
+    ensures: ActivityEvent.created(
+        workspace: project.workspace, actor: actor, action: `project.created`,
+        subject_key: identity(project), subject_label: project.name,
+        changes: recorded_changes(project), created_at: now
+    )
+}
+
+-- Name, description, responsible people, roadmap visibility.
+rule RecordProjectDetailsUpdated {
+    when: planning/ProjectDetailsUpdated(project, actor)
+    let changes = recorded_changes(project)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: project.workspace, actor: actor, action: `project.updated`,
+        subject_key: identity(project), subject_label: project.name,
+        changes: changes, created_at: now
+    )
+}
+
+-- Recorded only when the order actually changed.
+rule RecordProjectsReordered {
+    when: planning/ProjectsReordered(space, actor)
+    let changes = recorded_changes(space)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: space, actor: actor, action: `project.moved`,
+        subject_label: "projects",
+        changes: changes, created_at: now
+    )
+}
+
+-- Phase changes into or out of "completed" are recorded by the two rules below.
+rule RecordProjectPhaseChanged {
+    when: planning/ProjectPhaseChanged(project, previous_phase, new_phase, reason, actor)
+    requires: new_phase != completed and previous_phase != completed
+    ensures: ActivityEvent.created(
+        workspace: project.workspace, actor: actor, action: `project.updated`,
+        subject_key: identity(project), subject_label: project.name,
+        changes: recorded_changes(project), created_at: now
+    )
+}
+
+rule RecordProjectCompleted {
+    when: planning/ProjectCompleted(project, actor)
+    ensures: ActivityEvent.created(
+        workspace: project.workspace, actor: actor, action: `project.completed`,
+        subject_key: identity(project), subject_label: project.name,
+        changes: recorded_changes(project), created_at: now
+    )
+}
+
+rule RecordProjectReopened {
+    when: planning/ProjectReopened(project, actor)
+    ensures: ActivityEvent.created(
+        workspace: project.workspace, actor: actor, action: `project.reopened`,
+        subject_key: identity(project), subject_label: project.name,
+        changes: recorded_changes(project), created_at: now
+    )
+}
+
+-- A transfer appears as "moved" in the source workspace and "created" in the
+-- target. All follows of the project, personal and anonymous, are dropped:
+-- follows are scoped to the workspace the follower belongs to. Changes still
+-- pending in the source workspace's summary are sent to the source channel:
+-- they happened there.
+rule ProjectMovedBetweenWorkspaces {
+    when: planning/ProjectMovedToWorkspace(moved, source_workspace, target_workspace, actor)
+    ensures: ActivityEvent.created(
+        workspace: source_workspace, actor: actor, action: `project.moved`,
+        subject_key: identity(moved), subject_label: moved.name,
+        changes: recorded_changes(moved), created_at: now
+    )
+    ensures: ActivityEvent.created(
+        workspace: target_workspace, actor: actor, action: `project.created`,
+        subject_key: identity(moved), subject_label: moved.name,
+        changes: recorded_changes(moved), created_at: now
+    )
+    ensures:
+        for s in ProjectSubscriptions where project = moved:
+            not exists s
+        for s in PublicProjectSubscriptions where project = moved:
+            not exists s
+}
+
+rule RecordProjectDeleted {
+    when: planning/ProjectDeleted(space, project_name, actor)
+    ensures: ActivityEvent.created(
+        workspace: space, actor: actor, action: `project.deleted`,
+        subject_label: project_name,
+        changes: recorded_changes(project_name), created_at: now
+    )
+
+    @guidance
+        -- Follows of a deleted project disappear with it. Its milestones are
+        -- deleted first (planning emits MilestoneDeleted for each), so their
+        -- followers are captured and still mentioned in the deletion summary
+        -- (NotificationChange.followers_at_change).
+}
+
+rule RecordTaskCreated {
+    when: planning/TaskCreated(task, actor)
+    ensures: ActivityEvent.created(
+        workspace: task.project.workspace, actor: actor, action: `task.created`,
+        subject_key: identity(task), subject_label: task.title,
+        changes: recorded_changes(task), created_at: now
+    )
+}
+
+rule RecordTaskUpdated {
+    when: planning/TaskUpdated(task, actor)
+    let changes = recorded_changes(task)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: task.project.workspace, actor: actor, action: `task.updated`,
+        subject_key: identity(task), subject_label: task.title,
+        changes: changes, cascaded_count: cascaded_count(task.project.workspace), created_at: now
+    )
+}
+
+rule RecordTaskMoved {
+    when: planning/TaskMoved(task, previous_start, actor)
+    requires: previous_start != task.start
+    ensures: ActivityEvent.created(
+        workspace: task.project.workspace, actor: actor, action: `task.moved`,
+        subject_key: identity(task), subject_label: task.title,
+        changes: recorded_changes(task), cascaded_count: cascaded_count(task.project.workspace), created_at: now
+    )
+}
+
+rule RecordTasksMoved {
+    when: planning/TasksMoved(tasks, shift, actor)
+    requires: tasks.count > 0
+    ensures: ActivityEvent.created(
+        workspace: workspace_of(tasks), actor: actor, action: `tasks.bulk_moved`,
+        subject_label: "tasks",
+        changes: recorded_changes(tasks), affected_count: tasks.count,
+        cascaded_count: cascaded_count(workspace_of(tasks)), created_at: now
+    )
+}
+
+rule RecordTaskResized {
+    when: planning/TaskResized(task, actor)
+    let changes = recorded_changes(task)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: task.project.workspace, actor: actor, action: `task.resized`,
+        subject_key: identity(task), subject_label: task.title,
+        changes: changes, cascaded_count: cascaded_count(task.project.workspace), created_at: now
+    )
+}
+
+rule RecordTaskDeleted {
+    when: planning/TaskDeleted(space, task_title, actor)
+    ensures: ActivityEvent.created(
+        workspace: space, actor: actor, action: `task.deleted`,
+        subject_label: task_title,
+        changes: recorded_changes(task_title), created_at: now
+    )
+}
+
+rule RecordDependencyCreated {
+    when: planning/DependencyCreated(dependency, actor)
+    ensures: ActivityEvent.created(
+        workspace: dependency.predecessor.project.workspace, actor: actor,
+        action: `dependency.created`,
+        subject_key: identity(dependency),
+        subject_label: dependency_label(dependency.predecessor, dependency.successor),
+        changes: recorded_changes(dependency),
+        cascaded_count: cascaded_count(dependency.predecessor.project.workspace), created_at: now
+    )
+}
+
+rule RecordDependencyRemoved {
+    when: planning/DependencyRemoved(space, predecessor, successor, actor)
+    ensures: ActivityEvent.created(
+        workspace: space, actor: actor, action: `dependency.deleted`,
+        subject_label: dependency_label(predecessor, successor),
+        changes: recorded_changes(predecessor, successor), created_at: now
+    )
+}
+
+-- ===== Activity log: workload slice =======================
+-- Workload configuration changes by PMs, from the web UI and MCP alike.
+-- A member's own reporting (submitting or reviewing a report, snoozing a
+-- check-in) is never recorded, from any interface: the log is readable by
+-- every member.
+
+rule RecordWorkloadSettingsChanged {
+    when: workload/WorkloadSettingsSaved(space, actor)
+    let changes = recorded_changes(space)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: space, actor: actor, action: `workload_settings.updated`,
+        subject_key: identity(space), subject_label: space.name,
+        changes: changes, created_at: now
+    )
+}
+
+rule RecordWorkloadParticipationChanged {
+    when: workload/WorkloadParticipationChanged(membership, from, actor)
+    requires: from != membership.workload_participation
+    ensures: ActivityEvent.created(
+        workspace: membership.workspace, actor: actor, action: `workload_participation.updated`,
+        subject_key: identity(membership), subject_label: member_label(membership),
+        changes: recorded_changes(membership), created_at: now
+    )
+}
+
+rule RecordWorkloadCategoryCreated {
+    when: workload/WorkloadCategoryCreated(category, actor)
+    ensures: ActivityEvent.created(
+        workspace: category.workspace, actor: actor, action: `workload_category.created`,
+        subject_key: identity(category), subject_label: category.name,
+        changes: recorded_changes(category), created_at: now
+    )
+}
+
+rule RecordWorkloadCategoriesReordered {
+    when: workload/WorkloadCategoriesReordered(space, actor)
+    let changes = recorded_changes(space)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: space, actor: actor, action: `workload_category.reordered`,
+        subject_label: "workload categories",
+        changes: changes, created_at: now
+    )
+}
+
+rule RecordWorkloadCategoryUpdated {
+    when: workload/WorkloadCategoryUpdated(category, actor)
+    let changes = recorded_changes(category)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: category.workspace, actor: actor, action: `workload_category.updated`,
+        subject_key: identity(category), subject_label: category.name,
+        changes: changes, created_at: now
+    )
+}
+
+-- ===== Milestones: activity and Teams announcements ========
+-- Each milestone trigger is recorded in the activity log (placeholders
+-- included) and, when planning says it is announceable (not a placeholder),
+-- noted for the Teams summary of the milestone's project.
+
+rule MilestoneCreatedRecorded {
+    when: planning/MilestoneCreated(milestone, actor)
+    ensures: ActivityEvent.created(
+        workspace: milestone.project.workspace, actor: actor, action: `milestone.created`,
+        subject_key: identity(milestone), subject_label: milestone.title,
+        changes: recorded_changes(milestone), created_at: now
+    )
+}
+
+-- "Created" is announced when a milestone first has real content: at
+-- creation with a real title, or on the first edit that names a placeholder.
+rule AnnounceMilestonePublished {
+    when: planning/MilestonePublished(milestone, actor)
+    ensures: MilestoneChangeNoted(
+        subject_project: milestone.project,
+        key: identity(milestone),
+        events: { milestone_created },
+        audience: { milestone.project },
+        after: snapshot_of(milestone),
+        actor: actor
+    )
+}
+
+-- No-op edits leave no trace and do not restart a pending summary's timer.
+rule MilestoneDetailsChangeRecorded {
+    when: planning/MilestoneDetailsChanged(milestone, actor, announce, previous_title, previous_description)
+    requires: previous_title != milestone.title or previous_description != milestone.description
+    ensures: ActivityEvent.created(
+        workspace: milestone.project.workspace, actor: actor, action: `milestone.updated`,
+        subject_key: identity(milestone), subject_label: milestone.title,
+        changes: recorded_changes(milestone), created_at: now
+    )
+    ensures:
+        if announce:
+            MilestoneChangeNoted(
+                subject_project: milestone.project,
+                key: identity(milestone),
+                events: { milestone_updated },
+                audience: { milestone.project },
+                before: snapshot_before_edit(milestone, previous_title, previous_description),
+                after: snapshot_of(milestone),
+                actor: actor
+            )
+}
+
+-- Direct moves carry the mover's optional reason; moves caused by a linked
+-- task being rescheduled carry none.
+rule MilestoneMoveRecorded {
+    when: planning/MilestoneMoved(milestone, previous_date, move_reason?, actor, announce)
+    ensures: ActivityEvent.created(
+        workspace: milestone.project.workspace, actor: actor, action: `milestone.moved`,
+        subject_key: identity(milestone), subject_label: milestone.title,
+        changes: recorded_changes(milestone),
+        move_reason: move_reason, created_at: now
+    )
+    ensures:
+        if announce:
+            MilestoneChangeNoted(
+                subject_project: milestone.project,
+                key: identity(milestone),
+                events: { milestone_moved },
+                audience: { milestone.project },
+                before: snapshot_before_move(milestone, previous_date),
+                after: snapshot_of(milestone),
+                actor: actor,
+                move_reason: move_reason
+            )
+}
+
+-- Followers of both the old and the new project hear about a transfer.
+rule MilestoneProjectChangeRecorded {
+    when: planning/MilestoneProjectChanged(milestone, previous_project, actor, announce)
+    ensures: ActivityEvent.created(
+        workspace: milestone.project.workspace, actor: actor, action: `milestone.updated`,
+        subject_key: identity(milestone), subject_label: milestone.title,
+        changes: recorded_changes(milestone), created_at: now
+    )
+    ensures:
+        if announce:
+            MilestoneChangeNoted(
+                subject_project: milestone.project,
+                key: identity(milestone),
+                events: { milestone_project_changed },
+                audience: { milestone.project, previous_project },
+                before: snapshot_before_transfer(milestone, previous_project),
+                after: snapshot_of(milestone),
+                actor: actor
+            )
+}
+
+-- Task link and "requires move reason" changes are audited but never announced.
+rule MilestoneSettingsChangeRecorded {
+    when: planning/MilestoneSettingsChanged(milestone, actor)
+    let changes = recorded_changes(milestone)
+    requires: changes.count > 0
+    ensures: ActivityEvent.created(
+        workspace: milestone.project.workspace, actor: actor, action: `milestone.updated`,
+        subject_key: identity(milestone), subject_label: milestone.title,
+        changes: changes, created_at: now
+    )
+}
+
+-- Emitted for direct deletion and for deletion via the linked task or the
+-- whole project.
+rule MilestoneDeletionRecorded {
+    when: planning/MilestoneDeleted(project, milestone_title, actor, announce, milestone_key, last_state)
+    ensures: ActivityEvent.created(
+        workspace: project.workspace, actor: actor, action: `milestone.deleted`,
+        subject_key: milestone_key, subject_label: milestone_title,
+        changes: recorded_changes(last_state), created_at: now
+    )
+    ensures:
+        if announce:
+            MilestoneChangeNoted(
+                subject_project: project,
+                key: milestone_key,
+                events: { milestone_deleted },
+                audience: { project },
+                before: last_state,
+                actor: actor
+            )
+}
+
+-- ===== Teams summaries: collecting changes ================
+
+-- A noted change is collected while the workspace has a Teams webhook,
+-- whatever its event kinds: which kinds are announced, and to whom, is
+-- decided when the summary is sent (NotificationChange.is_reportable and
+-- recipients).
+rule CollectChangeForSummary {
+    when: MilestoneChangeNoted(subject_project, key, events, audience, before?, after?, actor?, move_reason?)
+    let space = subject_project.workspace
+    requires: space.teams_webhook_url != null
+    let destination = destination_of(space.teams_webhook_url)
+    let summary = NotificationBatch{workspace: space, project_key: identity(subject_project), destination: destination, status: open}
+    let followers =
+        (ProjectSubscriptions where project in audience -> mention_address)
+        + (PublicProjectSubscriptions where project in audience -> mention_address)
+    ensures:
+        if not exists summary:
+            NotificationBatch.created(
+                workspace: space,
+                project_key: identity(subject_project),
+                project_name: subject_project.name,
+                destination: destination,
+                status: open,
+                created_at: now,
+                last_changed_at: now,
+                send_after: now + config.summary_quiet_period
+            )
+    ensures: ChangeCollected(
+        space: space, subject_project: subject_project, destination: destination,
+        key: key, audience: audience, followers: followers,
+        before: before, after: after,
+        contributor: if actor != null: display_name(actor) else: null,
+        move_reason: move_reason
+    )
+}
+
+-- First pending change for this milestone at this destination.
+rule StartPendingChange {
+    when: ChangeCollected(space, subject_project, destination, key, audience, followers, before?, after?, contributor?, move_reason?)
+    let summary = NotificationBatch{workspace: space, project_key: identity(subject_project), destination: destination, status: open}
+    let pending = NotificationChanges where milestone_key = key and batch.status = open and batch.workspace = space and batch.destination = destination
+    requires: pending.count = 0
+    requires: exists summary
+    let moved = before != null and after != null and before.date != after.date
+    ensures: NotificationChange.created(
+        batch: summary,
+        milestone_key: key,
+        baseline: before,
+        latest: after,
+        audience: audience,
+        followers_at_change: followers,
+        contributors: if contributor != null: { contributor } else: {},
+        latest_move_reason: if moved: move_reason else: null,
+        latest_move_actor: if moved: contributor else: null,
+        latest_move_at: if moved: now else: null
+    )
+    ensures:
+        summary.project_name = subject_project.name
+        summary.last_changed_at = now
+        summary.send_after = now + config.summary_quiet_period
+}
+
+-- Later changes merge into the milestone's pending change: the baseline is
+-- kept, the latest snapshot replaced, audience and contributors accumulate,
+-- and the quiet period restarts. If the milestone
+-- moved to another project, its pending change (with its original baseline)
+-- moves into that project's summary; a summary left empty is cancelled.
+rule MergeIntoPendingChange {
+    when: ChangeCollected(space, subject_project, destination, key, audience, followers, before?, after?, contributor?, move_reason?)
+    let summary = NotificationBatch{workspace: space, project_key: identity(subject_project), destination: destination, status: open}
+    let pending = NotificationChanges where milestone_key = key and batch.status = open and batch.workspace = space and batch.destination = destination
+    requires: pending.count > 0
+    requires: exists summary
+    for change in pending:
+        let previous_summary = change.batch
+        let moved_now = before != null and after != null and before.date != after.date
+        let net_moved = change.baseline != null and after != null and change.baseline.date != after.date
+        ensures:
+            change.batch = summary
+            change.latest = after
+            change.audience = change.audience + audience
+            change.followers_at_change = change.followers_at_change + followers
+            change.contributors = change.contributors + (if contributor != null: { contributor } else: {})
+            -- The reason shown is the one given with the latest move, and only
+            -- while the milestone's date differs from its baseline.
+            if not net_moved:
+                change.latest_move_reason = null
+                change.latest_move_actor = null
+                change.latest_move_at = null
+            else:
+                if moved_now:
+                    change.latest_move_reason = move_reason
+                    change.latest_move_actor = contributor
+                    change.latest_move_at = now
+        ensures:
+            summary.project_name = subject_project.name
+            summary.last_changed_at = now
+            summary.send_after = now + config.summary_quiet_period
+        ensures:
+            if previous_summary != summary and previous_summary.changes.count = 0:
+                previous_summary.status = cancelled
+                previous_summary.closed_at = now
+}
+
+-- ===== Teams summaries: freezing into the outbox ==========
+-- The delivery worker freezes each open summary once its quiet period has
+-- passed. Freezing is atomic with respect to new changes: a change arriving
+-- afterwards starts a new summary.
+
+rule FreezeDueSummary {
+    when: batch: NotificationBatch.send_after <= now
+    requires: batch.status = open
+    requires: batch.destination_is_current
+    requires: batch.reportable_changes.count > 0
+    -- black box: one message per summary (a single milestone gets its own
+    -- heading, several form a project summary), split only when too large;
+    -- each message reports only the enabled kinds of each net change and
+    -- mentions the recipients of the milestones it contains.
+    let messages = compose_messages(batch.project_name, batch.reportable_changes)
+    ensures:
+        for m in messages:
+            TeamsDelivery.created(
+                workspace: batch.workspace,
+                batch: batch,
+                destination: batch.destination,
+                status: pending,
+                message: m,
+                attempts: 0,
+                available_at: now,
+                created_at: now
+            )
+    ensures:
+        batch.status = materialized
+        batch.closed_at = now
+    ensures:
+        -- The frozen messages are authoritative; full snapshots and recipient
+        -- lists are not retained.
+        for c in batch.changes:
+            not exists c
+
+    @guidance
+        -- What a notice says per net event: created/deleted show the date;
+        -- moved shows the new date and the shift (days or weeks, earlier or
+        -- later) plus the latest move reason; updated shows the previous
+        -- title and/or the new description; project_changed shows from -> to.
+        -- Contributors are listed by display name as captured at change time.
+}
+
+-- Everything pending cancelled itself out (reverted edits, created then
+-- deleted, only non-enabled kinds of change): nothing is sent.
+rule DiscardSummaryWithoutNetChange {
+    when: batch: NotificationBatch.send_after <= now
+    requires: batch.status = open
+    requires: batch.destination_is_current
+    requires: batch.reportable_changes.count = 0
+    ensures:
+        batch.status = cancelled
+        batch.closed_at = now
+    ensures:
+        for c in batch.changes:
+            not exists c
+}
+
+-- Replacing the webhook carries everything not yet sent to the new one:
+-- open summaries and queued or in-flight deliveries are readdressed, so
+-- changes made before the switch reach the new channel.
+rule CarryPendingNotificationsToNewWebhook {
+    when: workspace/TeamsWebhookConnected(space, by)
+    let destination = destination_of(space.teams_webhook_url)
+    ensures:
+        for b in NotificationBatches where workspace = space and status = open:
+            b.destination = destination
+    ensures:
+        for d in TeamsDeliveries where workspace = space and status in {pending, sending}:
+            d.destination = destination
+}
+
+-- Removing the webhook cancels every open summary at once; reconnecting
+-- later does not bring them back. A cancelled outbox entry (without
+-- content) keeps the cancellation visible to PMs. Queued deliveries are
+-- cancelled when next due (CancelDueDeliveryForReplacedWebhook).
+rule CancelPendingSummariesOnWebhookRemoval {
+    when: workspace/TeamsWebhookDisconnected(space, by)
+    for batch in NotificationBatches where workspace = space and status = open:
+        ensures:
+            if batch.changes.count > 0:
+                TeamsDelivery.created(
+                    workspace: batch.workspace,
+                    batch: batch,
+                    destination: batch.destination,
+                    status: cancelled,
+                    attempts: 0,
+                    available_at: now,
+                    created_at: now
+                )
+        ensures:
+            batch.status = cancelled
+            batch.closed_at = now
+        ensures:
+            for c in batch.changes:
+                not exists c
+}
+
+-- ===== Teams delivery worker ==============================
+-- A long-running background worker (one per deployment, though several may
+-- run safely) repeatedly: prunes old records, freezes one due summary, and
+-- claims and posts one due delivery. Posting happens outside any lock.
+-- Deliveries are claimed oldest first.
+
+rule ClaimDueDelivery {
+    when: delivery: TeamsDelivery.available_at <= now
+    requires: delivery.status = pending
+    requires: delivery.destination_is_current
+    ensures:
+        delivery.status = sending
+        delivery.attempts = delivery.attempts + 1
+        delivery.locked_until = now + config.delivery_lease
+    ensures: TeamsMessagePosted(
+        delivery: delivery,
+        attempt: delivery.attempts,
+        destination: delivery.destination,
+        message: delivery.message
+    )
+}
+
+-- Checked before every post: a delivery whose webhook was removed is
+-- cancelled. (A replaced webhook readdresses deliveries instead, see
+-- CarryPendingNotificationsToNewWebhook.)
+rule CancelDueDeliveryForReplacedWebhook {
+    when: delivery: TeamsDelivery.available_at <= now
+    requires: delivery.status = pending
+    requires: not delivery.destination_is_current
+    ensures:
+        delivery.status = cancelled
+        delivery.message = null
+}
+
+-- A worker that claimed a delivery but recorded no answer before its lease
+-- lapsed (crash, restart) is presumed dead; another attempt is made. The
+-- earlier post may in fact have reached Teams, so delivery is at least once.
+rule ReclaimInterruptedDelivery {
+    when: delivery: TeamsDelivery.locked_until <= now
+    requires: delivery.status = sending
+    requires: delivery.attempts < config.max_delivery_attempts
+    requires: delivery.destination_is_current
+    ensures:
+        delivery.attempts = delivery.attempts + 1
+        delivery.locked_until = now + config.delivery_lease
+    ensures: TeamsMessagePosted(
+        delivery: delivery,
+        attempt: delivery.attempts,
+        destination: delivery.destination,
+        message: delivery.message
+    )
+}
+
+rule CancelInterruptedDeliveryForReplacedWebhook {
+    when: delivery: TeamsDelivery.locked_until <= now
+    requires: delivery.status = sending
+    requires: delivery.attempts < config.max_delivery_attempts
+    requires: not delivery.destination_is_current
+    ensures:
+        delivery.status = cancelled
+        delivery.locked_until = null
+        delivery.message = null
+}
+
+-- Races a late answer from the last attempt: whichever is applied first
+-- wins, so a post Teams accepted may be recorded as failed (a PM can retry
+-- it, at the risk of a duplicate). Occasional duplicates are acceptable.
+rule AbandonRepeatedlyInterruptedDelivery {
+    when: delivery: TeamsDelivery.locked_until <= now
+    requires: delivery.status = sending
+    requires: delivery.attempts >= config.max_delivery_attempts
+    ensures:
+        delivery.status = failed
+        delivery.last_failure = worker_interrupted
+        delivery.locked_until = null
+}
+
+-- An answer is applied only to the claim that produced it; a worker whose
+-- lease was taken over cannot overwrite the newer claim's result.
+rule DeliveryAccepted {
+    when: TeamsWebhookResponded(delivery, attempt, outcome, retry_after?)
+    requires: delivery.status = sending and delivery.attempts = attempt
+    requires: outcome = accepted
+    ensures:
+        delivery.status = sent
+        delivery.sent_at = now
+        delivery.last_failure = null
+        delivery.locked_until = null
+        -- Descriptions and addresses are not kept after delivery.
+        delivery.message = null
+}
+
+-- Throttling, receiver time-outs, receiver errors and network failures are
+-- retried with exponential back-off, or after the receiver's requested delay.
+rule DeliveryRetryScheduled {
+    when: TeamsWebhookResponded(delivery, attempt, outcome, retry_after?)
+    requires: delivery.status = sending and delivery.attempts = attempt
+    requires: outcome in {throttled, timed_out, server_error, unreachable}
+    requires: delivery.attempts < config.max_delivery_attempts
+    let delay =
+        if outcome = throttled and retry_after != null:
+            clamp(retry_after, config.throttle_min_delay, config.throttle_max_delay)
+        else:
+            backoff(config.retry_base_delay, config.retry_max_delay, delivery.attempts)
+    ensures:
+        delivery.status = pending
+        delivery.last_failure = outcome
+        delivery.available_at = now + delay
+        delivery.locked_until = null
+}
+
+-- Non-retryable answers fail at once; retryable ones fail after the last attempt.
+-- A failed delivery keeps its message until pruned, so a PM can retry it.
+rule DeliveryFailed {
+    when: TeamsWebhookResponded(delivery, attempt, outcome, retry_after?)
+    requires: delivery.status = sending and delivery.attempts = attempt
+    requires:
+        outcome in {rejected, invalid_configuration}
+        or (outcome in {throttled, timed_out, server_error, unreachable}
+            and delivery.attempts >= config.max_delivery_attempts)
+    ensures:
+        delivery.status = failed
+        delivery.last_failure = outcome
+        delivery.locked_until = null
+}
+
+-- A PM retries a failed delivery, typically after fixing the webhook. The
+-- retry goes to the webhook connected now, even if it replaced the one the
+-- delivery was meant for: unlike the automatic rules, a PM asked for it.
+-- It starts a fresh round of attempts.
+rule RetryFailedDelivery {
+    when: RetryFailedDelivery(delivery, actor)
+    requires: delivery.workspace.has_pm(actor)
+    requires: delivery.status = failed
+    requires: delivery.workspace.is_teams_connected
+    ensures:
+        delivery.status = pending
+        delivery.destination = destination_of(delivery.workspace.teams_webhook_url)
+        delivery.attempts = 0
+        delivery.available_at = now
+        delivery.last_failure = null
+}
+
+-- ===== Retention ==========================================
+
+-- Every outbox entry, whatever its status, is deleted after the retention
+-- period. Open summaries never expire: continuous editing has no maximum wait.
+rule PruneOldDelivery {
+    when: delivery: TeamsDelivery.created_at + config.notification_retention <= now
+    ensures: not exists delivery
+}
+
+rule PruneClosedSummary {
+    when: batch: NotificationBatch.closed_at + config.notification_retention <= now
+    requires: batch.status in {materialized, cancelled}
+    ensures:
+        for d in batch.deliveries:
+            d.batch = null
+    ensures: not exists batch
+}
+
+-- ===== Following projects =================================
+-- Following happens on the public roadmap. A project can be followed only
+-- while the workspace's roadmap is published and the project is listed on it.
+
+-- A signed-in member of the roadmap's workspace follows as themselves.
+rule MemberFollowsProject {
+    when: MemberFollowsProject(user, project)
+    let space = project.workspace
+    let membership = workspace/Membership{user: user, workspace: space}
+    requires: exists membership
+    requires: space.public_roadmap_enabled
+    requires: project.on_public_roadmap and project.name != planning/config.default_project_name
+    let existing = ProjectSubscription{project: project, membership: membership}
+    ensures:
+        if not exists existing:
+            ProjectSubscription.created(project: project, membership: membership, created_at: now)
+            ActivityEvent.created(
+                workspace: space, actor: user, action: `project.subscription.updated`,
+                subject_key: identity(project), subject_label: project.name,
+                changes: subscription_change(false, true), created_at: now
+            )
+}
+
+-- A removed member's personal follows end with their membership.
+rule FollowsEndWithMembership {
+    when: workspace/MemberRemoved(membership, space, by)
+    ensures:
+        for s in ProjectSubscriptions where membership = membership:
+            not exists s
+}
+
+-- Follows are not affected by role changes: roles do not restrict which
+-- projects a member can see. An anonymous follow whose browser key has
+-- expired (follower_key_lifetime) stays active; only a PM can remove it.
+
+-- Unfollowing as a member also removes any anonymous follow this browser
+-- made for the same project.
+rule MemberUnfollowsProject {
+    when: MemberUnfollowsProject(user, project, browser?)
+    let space = project.workspace
+    let membership = workspace/Membership{user: user, workspace: space}
+    requires: exists membership
+    requires: space.public_roadmap_enabled
+    requires: project.on_public_roadmap and project.name != planning/config.default_project_name
+    let existing = ProjectSubscription{project: project, membership: membership}
+    let browser_follow = PublicProjectSubscription{project: project, follower: browser}
+    ensures:
+        if exists existing:
+            not exists existing
+            ActivityEvent.created(
+                workspace: space, actor: user, action: `project.subscription.updated`,
+                subject_key: identity(project), subject_label: project.name,
+                changes: subscription_change(true, false), created_at: now
+            )
+    ensures:
+        if exists browser_follow:
+            not exists browser_follow
+}
+
+-- Anyone else (not signed in, or signed in without membership in this
+-- workspace) follows with a self-declared Teams address. The address must
+-- look like a Microsoft sign-in address and, if the workspace restricts
+-- domains, use one of them exactly (subdomains must be listed separately).
+-- Following again from the same browser replaces the address. No
+-- confirmation is sent and no activity is recorded. Unverified following is a
+-- deliberate, accepted risk: the worst case is unwanted Teams @mentions, and a
+-- workspace can limit it by restricting the allowed domains.
+rule PublicFollowerFollowsProject {
+    when: PublicFollowerFollowsProject(browser, project, teams_email)
+    let space = project.workspace
+    requires: space.public_roadmap_enabled
+    requires: project.on_public_roadmap and project.name != planning/config.default_project_name
+    requires: is_valid_sign_in_address(teams_email)
+    let address = normalised_address(teams_email)
+    requires:
+        space.teams_public_subscriber_domains.count = 0
+        or email_domain(address) in space.teams_public_subscriber_domains
+    let existing = PublicProjectSubscription{project: project, follower: browser}
+    ensures:
+        if exists existing:
+            existing.teams_email = address
+        else:
+            PublicProjectSubscription.created(
+                project: project, follower: browser, teams_email: address, created_at: now
+            )
+}
+
+-- Only the browser that followed can unfollow; follows are never looked up by
+-- address. Unfollowing works even after the allowed domains changed.
+rule PublicFollowerUnfollowsProject {
+    when: PublicFollowerUnfollowsProject(browser, project)
+    let space = project.workspace
+    requires: space.public_roadmap_enabled
+    requires: project.on_public_roadmap and project.name != planning/config.default_project_name
+    let existing = PublicProjectSubscription{project: project, follower: browser}
+    ensures:
+        if exists existing:
+            not exists existing
+}
+
+------------------------------------------------------------
+-- Invariants
+------------------------------------------------------------
+
+invariant OneOpenSummaryPerProjectAndDestination {
+    for a in NotificationBatches:
+        for b in NotificationBatches:
+            a != b and a.status = open and b.status = open
+                and a.workspace = b.workspace and a.destination = b.destination
+                implies a.project_key != b.project_key
+}
+
+invariant OnePendingChangePerMilestoneAndDestination {
+    for a in NotificationChanges:
+        for b in NotificationChanges:
+            a != b and a.batch.status = open and b.batch.status = open
+                and a.batch.workspace = b.batch.workspace
+                and a.batch.destination = b.batch.destination
+                implies a.milestone_key != b.milestone_key
+}
+
+invariant ClosedSummariesHoldNoChanges {
+    for b in NotificationBatches:
+        b.status != open implies b.changes.count = 0
+}
+
+invariant MoveReasonOnlyForNetMoves {
+    for c in NotificationChanges:
+        c.latest_move_reason != null
+            implies (c.baseline != null and c.latest != null and c.baseline.date != c.latest.date)
+}
+
+invariant DeliveryAttemptsBounded {
+    for d in TeamsDeliveries:
+        d.attempts >= 0 and d.attempts <= config.max_delivery_attempts
+}
+
+invariant OneFollowPerMemberAndProject {
+    for a in ProjectSubscriptions:
+        for b in ProjectSubscriptions:
+            a != b and a.project = b.project implies a.membership != b.membership
+}
+
+invariant OneFollowPerBrowserAndProject {
+    for a in PublicProjectSubscriptions:
+        for b in PublicProjectSubscriptions:
+            a != b and a.project = b.project implies a.follower != b.follower
+}
+
+------------------------------------------------------------
+-- Surfaces
+------------------------------------------------------------
+
+-- Activity page: every member of the workspace sees its whole trail, newest
+-- first. The milestone drawer shows the same entries for one milestone.
+surface ActivityLog {
+    facing viewer: workspace/Member
+    context space: workspace/Workspace
+
+    let events = ActivityEvents where workspace = space
+
+    exposes:
+        for e in events:
+            e.actor
+            e.action
+            e.subject_label
+            e.changes
+            e.move_reason
+            e.affected_count
+            e.created_at
+
+    @guarantee NoSecretsOrLongTexts
+        -- Entries never reveal long texts or the Teams webhook URL; those
+        -- fields appear only as "changed".
+}
+
+-- Outbox visibility on the PM's Teams settings tab (settings themselves are
+-- in workspace/TeamsNotificationSettings).
+surface TeamsDeliveryStatus {
+    facing pm: workspace/PM
+    context space: workspace/Workspace
+
+    let open_summaries = NotificationBatches where workspace = space and status = open
+    let recent_deliveries = TeamsDeliveries where workspace = space
+    -- Warn while the latest outcome is a failure: some delivery failed and
+    -- none has been sent since.
+    let delivery_warning = recent_deliveries.any(d => d.status = failed
+        and not recent_deliveries.any(e => e.status = sent and e.created_at > d.created_at))
+
+    exposes:
+        delivery_warning
+        for b in open_summaries:
+            b.project_name
+            b.send_after
+        for d in recent_deliveries:
+            d.status
+            d.attempts
+            d.last_failure
+            d.created_at
+
+    provides:
+        for d in recent_deliveries:
+            RetryFailedDelivery(d, pm) when d.status = failed and space.is_teams_connected
+
+    @guarantee NoDeliveryContentOrSecrets
+        -- Only status information is shown: never message content, recipient
+        -- addresses, the webhook URL or raw receiver responses.
+
+    @guidance
+        -- The tab lists the 20 most recent deliveries.
+}
+
+-- The move-reason dialog (planning/MilestoneMoveReasonPrompt) may prefill
+-- the reason still pending for this milestone at the current webhook.
+surface PendingMoveReason {
+    facing member: workspace/Member
+    context change: NotificationChange where batch.status = open and batch.destination_is_current
+
+    exposes:
+        change.milestone_key
+        change.latest_move_reason
+}
+
+-- The Teams channel boundary. nano-pm posts each claimed delivery's message
+-- and learns only the outcome of the post.
+surface TeamsWebhook {
+    facing channel: TeamsChannel
+    context delivery: TeamsDelivery where status = sending and destination = channel.destination
+
+    exposes:
+        delivery.message
+
+    provides:
+        TeamsWebhookResponded(delivery, attempt, outcome, retry_after?)
+
+    @guarantee NoRedirectsFollowed
+        -- A post is sent only to an address that is still an acceptable
+        -- Teams/Power Automate webhook; redirects are never followed (they
+        -- count as rejected).
+
+    @guarantee NoDuplicateAfterRecordedAcceptance
+        -- Once an accepted answer has been recorded, the message is never
+        -- posted again, even if recording had to wait for other writers.
+}
+
+-- The published roadmap, as seen by anyone holding the link. Members of the
+-- workspace see the same content and follow as themselves (MemberRoadmap).
+surface PublicRoadmap {
+    facing visitor: workspace/Browser
+    context space: workspace/Workspace where public_roadmap_enabled
+
+    let listed = planning/Projects where workspace = space and on_public_roadmap and name != planning/config.default_project_name
+    let history = ActivityEvents where workspace = space and is_public_milestone_history
+    let my_follows = PublicProjectSubscriptions where follower = visitor and project.workspace = space
+
+    exposes:
+        space.public_roadmap_display_title
+        space.public_roadmap_description
+        space.teams_public_subscriber_domains
+        for p in listed:
+            p.name
+            p.description
+            p.responsible_people
+            p.milestones
+        for e in history:
+            e.subject_key
+            e.action
+            e.created_at
+            e.public_changes
+            e.move_reason
+        for f in my_follows:
+            f.project
+
+    provides:
+        for p in listed:
+            PublicFollowerFollowsProject(visitor, p, teams_email)
+            PublicFollowerUnfollowsProject(visitor, p)
+
+    @guarantee NoPrivateDetails
+        -- Shows only listed projects (name, description, responsible people's
+        -- names) and their milestones (title, description, date; a linked
+        -- milestone's date is its task's end) with the public history.
+        -- Never task details, assignees, actors, account identifiers, follower
+        -- addresses of others, or browser keys.
+
+    @guidance
+        -- The browser's follower key is issued privately on its first visit
+        -- and lasts follower_key_lifetime. The address a follower just
+        -- submitted may be offered back once to that browser for its next
+        -- follow; it is never placed in a link.
+}
+
+surface MemberRoadmap {
+    facing member: workspace/Member
+    context space: workspace/Workspace where public_roadmap_enabled
+
+    let membership = workspace/Membership{user: member, workspace: space}
+    let listed = planning/Projects where workspace = space and on_public_roadmap and name != planning/config.default_project_name
+    let my_follows = ProjectSubscriptions where membership = membership
+
+    exposes:
+        membership.teams_upn
+        for f in my_follows:
+            f.project
+
+    provides:
+        for p in listed:
+            MemberFollowsProject(member, p)
+            MemberUnfollowsProject(member, p)
+
+    @guidance
+        -- Members without a Teams address can follow but are warned that
+        -- they will not be mentioned until they set one in their profile.
+}
+
+------------------------------------------------------------
+-- Open Questions
+------------------------------------------------------------

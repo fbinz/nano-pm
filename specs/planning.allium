@@ -1,0 +1,1131 @@
+-- allium: 3
+-- planning.allium
+--
+-- Scope: Planning domain of nano-pm, a workspace-scoped project / Gantt planner.
+-- Includes: Project (phase lifecycle, completion, ordering, responsible people,
+--   public roadmap flag, transfer between workspaces),
+--   Task (half-open date range [start, end), derived status, assignees),
+--   finish-to-start Dependency (cycle prevention, forward-only auto-cascade),
+--   Milestone (free or task-linked, placeholder, move reasons, linked-milestone
+--   sync), ProjectJournalEntry (notes, questions, decisions, updates, replies,
+--   phase-change records).
+-- Excludes:
+--   - GitLab integration (gitlab_* fields, issue binding, completion sync,
+--     prefix-collection conflicts that can block reopening a project)
+--   - MCP interface (access policy, operation_id receipts); its guards are only
+--     cited where they contradict the web layer
+--   - The retired Idea model
+--   - Legacy Project.teams_webhook_url / Project.teams_notify_events (migration only)
+--   - UI view state: zoom, scroll, sidebar width, collapsed rows, show-completed
+--     and status/team filters, drawer/popover placement
+--   - i18n, the Django admin, demo/seed commands
+--   - Project colours (cosmetic; auto-assigned round-robin on creation)
+--   - Activity log storage and Teams delivery: this spec emits domain events;
+--     notifications.allium records and delivers them
+--
+-- Conventions:
+--   - Calendar dates (task start/end, milestone date) are modelled
+--     as Timestamp at day granularity; `calendar_day(now)` is the workspace's
+--     local "today".
+--   - Task end dates are EXCLUSIVE: a task spanning one day has end = start + 1.day.
+
+use "./workspace.allium" as workspace
+use "./notifications.allium" as notifications
+use "./workload.allium" as workload
+
+------------------------------------------------------------
+-- Enumerations
+------------------------------------------------------------
+
+enum ProjectPhase { idea | discovery | shaping | planned | delivery | review | completed | parked | dropped }
+
+-- Values of the derived Task.status. Flagged as unused because derived values
+-- carry no type (baselined in known-diagnostics.json).
+enum TaskStatus { planned | in_progress | done }
+
+enum JournalKind { note | question | decision | update | phase }
+
+-- Type of MoveProject's `direction`. Trigger parameters cannot be typed, so
+-- the checker reports it as unused (baselined).
+enum MoveDirection { up | down }
+
+------------------------------------------------------------
+-- Entities and Variants
+------------------------------------------------------------
+
+entity Project {
+    workspace: workspace/Workspace
+    name: String
+    description: String
+    -- No transition graph, by design: a lead may set any phase from any
+    -- other, and every change is journaled. Phase steps shown to users are the linear path
+    -- idea -> discovery -> shaping -> planned -> delivery -> review -> completed;
+    -- parked and dropped sit off that path.
+    phase: ProjectPhase
+    public_roadmap_visible: Boolean
+    responsible_people: Set<workspace/Person>
+    -- Manual rank within the workspace; lower sorts first.
+    order: Decimal
+    completed_at: Timestamp?
+    created_at: Timestamp
+    -- Null for projects created before creators were recorded, or when the
+    -- creator's account is gone.
+    created_by: workspace/User?
+
+    tasks: Task with project = this
+    milestones: Milestone with project = this
+    journal: ProjectJournalEntry with project = this
+
+    top_level_entries: journal where parent = null
+    open_questions: journal where kind = question and parent = null and resolved_at = null
+
+    is_completed: completed_at != null
+    -- Completed, parked and dropped projects are inactive everywhere: hidden
+    -- from the Gantt chart (unless the viewer shows them), the public roadmap
+    -- and chart warnings, and filtered out of the project library's "active" view.
+    is_active: phase not in {completed, parked, dropped}
+    -- Chart warning: an active project with no milestone after today.
+    lacks_future_milestone: is_active and not milestones.any(m => m.date > calendar_day(now))
+    -- Public roadmap shows flagged projects that are active.
+    on_public_roadmap: public_roadmap_visible and is_active
+    -- Nothing planned or written yet: no tasks, milestones or journal entries.
+    is_empty: tasks.count = 0 and milestones.count = 0 and journal.count = 0
+
+    -- Who may change the project, its tasks and its milestones: workspace PMs
+    -- and the project's responsible people. (`this.` works around
+    -- allium-tools#137: a bare `workspace.` is read as the import alias.)
+    led_by(u): this.workspace.has_pm(u) or responsible_people.any(p => p.user = u)
+
+    invariant CompletionMatchesPhase {
+        (phase = completed implies completed_at != null)
+        and (phase != completed implies completed_at = null)
+    }
+}
+
+entity Task {
+    project: Project
+    title: String
+    description: String
+    start: Timestamp
+    end: Timestamp                       -- exclusive
+    assignees: Set<workspace/Person>
+    created_at: Timestamp
+
+    milestone: Milestone with task = this
+    predecessor_links: Dependency with successor = this
+    successor_links: Dependency with predecessor = this
+
+    duration: end - start
+    -- The task carries a linked milestone that may only move with a reason.
+    guards_milestone_move: milestone != null and milestone.require_move_reason
+    -- Who may change this task: its project's leads, its assignees, or any
+    -- workspace member while it has no assignees. The first two lines repeat
+    -- Project.led_by: allium 3.7.2 reports unknownField when one entity's
+    -- derived value calls another entity's parameterised derived value (not
+    -- reported upstream). Keep them in step with led_by.
+    editable_by(u):
+        project.workspace.has_pm(u)
+        or project.responsible_people.any(p => p.user = u)
+        or assignees.any(p => p.user = u)
+        or (assignees.count = 0 and project.workspace.has_member(u))
+    -- Status is never stored; it is derived from the dates alone.
+    -- A task whose exclusive end is today is already done at the start of today.
+    status: if end <= calendar_day(now): done
+            else if start > calendar_day(now): planned
+            else: in_progress
+
+    invariant PositiveDuration {
+        end >= start + config.min_task_duration
+    }
+}
+
+-- Finish-to-start: the successor may not start before the predecessor's
+-- exclusive end.
+-- The successor may start no earlier than the predecessor's exclusive end,
+-- i.e. on the day after the predecessor's last day (successor.start >=
+-- predecessor.end); the cascade enforces this.
+entity Dependency {
+    predecessor: Task
+    successor: Task
+    created_at: Timestamp
+
+    invariant NotSelf {
+        predecessor != successor
+    }
+}
+
+-- A zero-duration marker on the chart. Either free (own date and project) or
+-- linked to exactly one task, in which case it sits at that task's exclusive
+-- end and follows the task's project. The exclusive end is the intended due
+-- date: the moment the work is done, the start of the day after its last day.
+entity Milestone {
+    project: Project
+    task: Task?
+    title: String
+    description: String
+    date: Timestamp
+    require_move_reason: Boolean
+    -- A milestone just created with the default title and not yet named.
+    -- Placeholders are never announced to subscribers.
+    is_placeholder: Boolean
+    created_at: Timestamp
+
+    is_linked: task != null
+    has_default_content: title = config.default_milestone_title and is_blank(description)
+}
+
+-- Internal, permanent project discussion; independent of the public roadmap.
+entity ProjectJournalEntry {
+    project: Project
+    parent: ProjectJournalEntry?          -- set for replies; threads are one level deep
+    author: workspace/User?              -- cleared if the user is removed
+    author_label: String                 -- author's name, kept after removal
+    kind: JournalKind
+    body: String
+    phase: ProjectPhase                  -- the project's phase when written (new phase for phase entries)
+    previous_phase: ProjectPhase?        -- phase entries only
+    resolved_at: Timestamp?              -- questions only
+    created_at: Timestamp
+    edited_at: Timestamp?
+
+    replies: ProjectJournalEntry with parent = this
+
+    is_reply: parent != null
+    is_resolved: resolved_at != null
+
+    invariant RepliesAreFlatNotes {
+        parent != null implies (parent.parent = null and kind = note)
+    }
+
+    invariant PhaseEntriesAreTopLevel {
+        kind = phase implies (parent = null and previous_phase != null)
+    }
+
+    invariant OnlyQuestionsResolve {
+        resolved_at != null implies (kind = question and parent = null)
+    }
+}
+
+------------------------------------------------------------
+-- Config
+------------------------------------------------------------
+
+config {
+    default_project_name: String = "New project"
+    default_task_title: String = "New task"
+    default_milestone_title: String = "New milestone"
+    min_task_duration: Duration = 1.day
+    min_move_reason_length: Integer = 3
+    max_move_reason_length: Integer = 500
+    max_journal_body_length: Integer = 20000
+}
+
+------------------------------------------------------------
+-- Rules
+------------------------------------------------------------
+
+-- Permissions. Every rule below checks its actor itself, so the same rules
+-- hold for the chart, detail pages and any other interface:
+--   - Workspace PMs: reorder, transfer and delete projects; set a milestone's
+--     require_move_reason flag.
+--   - Project leads (Project.led_by): change the project, create tasks, and
+--     create, edit, move, re-project, link or delete milestones.
+--   - Task editors (Task.editable_by): change, move, resize, delete and link
+--     their tasks. Moving a task into another project also needs lead rights
+--     on that project. Multi-task moves and dependency changes need editor
+--     rights on every task involved.
+--   - Any member: create a project, delete a project they created while it is
+--     still empty, claim an unowned project, add journal entries and replies.
+-- The auto-cascade then moves downstream tasks whoever may edit them.
+
+-- ===== Projects ===========================================
+
+-- identity(x) and snapshot_of(milestone) are black boxes shared with
+-- notifications.allium: a String key for a milestone that outlives its deletion,
+-- and the notifications/MilestoneSnapshot of its state at that moment.
+
+rule CreateProject {
+    when: CreateProject(space, name?, at_top, actor)
+    requires: space.has_member(actor)
+    ensures:
+        let project = Project.created(
+            workspace: space,
+            name: name ?? config.default_project_name,
+            description: "",
+            phase: idea,
+            public_roadmap_visible: false,
+            responsible_people: {},
+            -- First project gets 1; otherwise one before the first or after the last.
+            order: if at_top: lowest_project_order(space) - 1 else: highest_project_order(space) + 1,
+            completed_at: null,
+            created_at: now,
+            created_by: actor
+        )
+        ProjectCreated(project: project, actor: actor)
+}
+
+rule UpdateProjectDetails {
+    when: UpdateProjectDetails(project, name?, description?, actor)
+    requires: project.led_by(actor)
+    ensures:
+        -- A blank name leaves the existing name in place.
+        if name != null and not is_blank(name): project.name = name
+        if description != null: project.description = description
+    ensures: ProjectDetailsUpdated(project: project, actor: actor)
+}
+
+rule SetResponsiblePeople {
+    when: SetResponsiblePeople(project, people, actor)
+    requires: project.led_by(actor)
+    -- People from other workspaces are ignored by the implementation.
+    requires: people.all(p => p.workspace = project.workspace)
+    ensures: project.responsible_people = people
+    ensures: ProjectDetailsUpdated(project: project, actor: actor)
+}
+
+-- A member may take ownership of a project nobody is responsible for.
+rule ClaimProjectResponsibility {
+    when: ClaimProjectResponsibility(project, person, actor)
+    requires: project.responsible_people.count = 0
+    requires: person.workspace = project.workspace
+    requires: person.user = actor
+    ensures: project.responsible_people.add(person)
+    ensures: ProjectDetailsUpdated(project: project, actor: actor)
+}
+
+rule SetPublicRoadmapVisibility {
+    when: SetPublicRoadmapVisibility(project, visible, actor)
+    requires: project.led_by(actor)
+    ensures: project.public_roadmap_visible = visible
+    ensures: ProjectDetailsUpdated(project: project, actor: actor)
+}
+
+-- Swap rank with the immediately adjacent project (no-op at either end).
+rule MoveProject {
+    when: MoveProject(project, direction, actor)
+    requires: project.workspace.has_pm(actor)
+    let neighbour = adjacent_project(project, direction)
+    requires: exists neighbour
+    let own_order = project.order
+    ensures:
+        project.order = neighbour.order
+        neighbour.order = own_order
+    ensures: ProjectsReordered(workspace: project.workspace, actor: actor)
+}
+
+-- The given projects take over the rank slots they already occupy, in the
+-- requested sequence. Projects not mentioned keep their rank, so reordering a
+-- filtered view (e.g. completed projects hidden) is safe.
+rule ReorderProjects {
+    when: ReorderProjects(space, requested, actor)
+    requires: space.has_pm(actor)
+    requires: requested.all(p => p.workspace = space)
+    requires: requested.unique.count >= 2
+    let slots = ascending_orders(requested)
+    ensures:
+        for p in requested:
+            p.order = slot_at(slots, position_in(requested, p))
+    ensures: ProjectsReordered(workspace: space, actor: actor)
+}
+
+-- Phase and completion move together atomically. Every effective change
+-- leaves a permanent phase entry in the journal.
+rule ChangeProjectPhase {
+    when: ChangeProjectPhase(project, new_phase, reason?, actor)
+    requires: project.led_by(actor)
+    requires: new_phase != project.phase
+    let previous = project.phase
+    ensures: project.phase = new_phase
+    ensures:
+        if new_phase = completed:
+            project.completed_at = now
+        if previous = completed:
+            project.completed_at = null
+    ensures: ProjectJournalEntry.created(
+        project: project,
+        parent: null,
+        author: actor,
+        author_label: actor?.username ?? "",
+        kind: phase,
+        body: trimmed(reason ?? ""),
+        phase: new_phase,
+        previous_phase: previous,
+        resolved_at: null,
+        created_at: now,
+        edited_at: null
+    )
+    ensures: ProjectPhaseChanged(project: project, previous_phase: previous, new_phase: new_phase, reason: reason, actor: actor)
+    ensures:
+        if new_phase = completed:
+            ProjectCompleted(project: project, actor: actor)
+        if previous = completed:
+            ProjectReopened(project: project, actor: actor)
+}
+
+-- The "completed" toggle: completing jumps straight to completed; reopening
+-- always lands in delivery (by design: reopening means more delivery work).
+rule ToggleProjectCompleted {
+    when: SetProjectCompleted(project, mark_completed, actor)
+    requires: project.led_by(actor)
+    requires: mark_completed != project.is_completed
+    ensures: ChangeProjectPhase(
+        project: project,
+        new_phase: if mark_completed: completed else: delivery,
+        actor: actor
+    )
+}
+
+-- Transfer a project with its tasks, milestones and journal to another
+-- workspace. Only someone who is PM in both workspaces may do this.
+rule MoveProjectToWorkspace {
+    when: MoveProjectToWorkspace(project, target, actor)
+    let source = project.workspace
+    requires: target != source
+    requires: workspace/Membership{user: actor, workspace: source}.role = pm
+    requires: workspace/Membership{user: actor, workspace: target}.role = pm
+    ensures:
+        -- No dependency may cross a workspace boundary: links between this
+        -- project's tasks and other projects' tasks are removed; links inside
+        -- the project survive.
+        for d in Dependencies where (predecessor.project = project) != (successor.project = project):
+            not exists d
+    ensures:
+        project.workspace = target
+        project.order = highest_project_order(target) + 1
+    ensures:
+        -- People are workspace-scoped: remap to the target workspace's person for
+        -- the same user, dropping anyone without a counterpart there.
+        for t in project.tasks:
+            t.assignees = counterpart_people(t.assignees, target)
+        project.responsible_people = counterpart_people(project.responsible_people, target)
+    ensures: ProjectMovedToWorkspace(project: project, source_workspace: source, target_workspace: target, actor: actor)
+
+    @guidance
+        -- Subscriptions (notifications/ProjectSubscription and
+        -- notifications/PublicProjectSubscription) are membership-scoped and must
+        -- be deleted; workload estimates (workload/WorkloadProjectAllocation) stay
+        -- with the source workspace and are detached from the project. Those
+        -- slices respond to ProjectMovedToWorkspace, within the same transaction.
+}
+
+-- PMs may delete any project. Anyone else may only delete an empty project
+-- they created, so throwaway "New project" rows can be cleaned up without
+-- handing out the right to delete real work.
+rule DeleteProject {
+    when: DeleteProject(project, actor)
+    requires: project.workspace.has_pm(actor) or (project.created_by = actor and project.is_empty)
+    let space = project.workspace
+    let project_name = project.name
+    ensures:
+        for m in project.milestones:
+            MilestoneDeleted(project: project, milestone_title: m.title, actor: actor, announce: not m.is_placeholder, milestone_key: identity(m), last_state: snapshot_of(m))
+            not exists m
+    ensures:
+        for t in project.tasks:
+            for d in t.predecessor_links + t.successor_links:
+                not exists d
+            not exists t
+    ensures:
+        for e in project.journal:
+            not exists e
+    ensures: not exists project
+    ensures: ProjectDeleted(workspace: space, project_name: project_name, actor: actor)
+}
+
+-- ===== Tasks ==============================================
+
+-- A new task has no dependencies and no milestone, so it never cascades.
+rule CreateTask {
+    when: CreateTask(project, title, start, end, actor)
+    requires: project.led_by(actor)
+    ensures:
+        let task = Task.created(
+            project: project,
+            title: if is_blank(title): config.default_task_title else: trimmed(title),
+            description: "",
+            start: start,
+            end: if end > start: end else: start + config.min_task_duration,
+            assignees: {},
+            created_at: now
+        )
+        TaskCreated(task: task, actor: actor)
+}
+
+rule UpdateTask {
+    when: UpdateTask(task, title?, description?, start?, end?, target_project?, assignees?, reason?, actor)
+    requires: task.editable_by(actor)
+    -- Membership test rather than target_project.workspace: allium 3.7.2 reports
+    -- undefinedBinding for any field access on an optional (`x?`) trigger
+    -- parameter, even behind a null check. Not reported upstream; related to
+    -- allium-tools#142. Use the same workaround elsewhere.
+    requires: target_project = null or target_project in (Projects where workspace = task.project.workspace)
+    -- Moving a task into another project needs lead rights there too.
+    requires: target_project = null or target_project in (Projects where led_by(actor))
+    requires: assignees = null or assignees.all(p => p.workspace = task.project.workspace)
+    let new_start = start ?? task.start
+    let wanted_end = end ?? task.end
+    -- Clamp rather than reject: the end always stays at least one day after the start.
+    let new_end = if wanted_end > new_start: wanted_end else: new_start + config.min_task_duration
+    -- A new end moves the linked milestone, which may need a reason.
+    requires: not task.guards_milestone_move or new_end = task.end or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    ensures:
+        if title != null and not is_blank(title): task.title = trimmed(title)
+        if description != null: task.description = description
+        task.start = new_start
+        task.end = new_end
+        if target_project != null: task.project = target_project
+        if assignees != null: task.assignees = assignees
+    ensures: TaskUpdated(task: task, actor: actor)
+    ensures: ScheduleChanged(space: task.project.workspace, actor: actor, directly_changed: {task}, move_reason: reason)
+}
+
+-- Connect a task to an existing milestone from the task side. Never creates
+-- or deletes milestones. The milestone then jumps to the task's end date.
+rule LinkTaskToMilestone {
+    when: LinkTaskToMilestone(task, milestone, reason?, actor)
+    requires: task.editable_by(actor)
+    requires: milestone.project.workspace = task.project.workspace
+    requires: milestone.task = null or milestone.task = task
+    requires: milestone.task = null implies milestone.project = task.project
+    requires: not milestone.require_move_reason or milestone.date = task.end or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    let previous = task.milestone
+    ensures:
+        if exists previous and previous != milestone:
+            previous.task = null
+        milestone.task = task
+    ensures: MilestoneSettingsChanged(milestone: milestone, actor: actor)
+    ensures: ScheduleChanged(space: task.project.workspace, actor: actor, directly_changed: {task}, move_reason: reason)
+}
+
+rule UnlinkTaskMilestone {
+    when: UnlinkTaskMilestone(task, actor)
+    requires: task.editable_by(actor)
+    let linked = task.milestone
+    requires: exists linked
+    ensures: linked.task = null
+    ensures: MilestoneSettingsChanged(milestone: linked, actor: actor)
+}
+
+-- Slide a task; duration is preserved. Its linked milestone moves with it.
+rule MoveTask {
+    when: MoveTask(task, new_start, reason?, actor)
+    requires: task.editable_by(actor)
+    requires: not task.guards_milestone_move or new_start = task.start or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    let length = task.end - task.start
+    let previous_start = task.start
+    ensures:
+        task.start = new_start
+        task.end = new_start + length
+    ensures: TaskMoved(task: task, previous_start: previous_start, actor: actor)
+    ensures: ScheduleChanged(space: task.project.workspace, actor: actor, directly_changed: {task}, move_reason: reason)
+}
+
+-- Shift a multi-selection by a common offset; cascade runs once for the batch.
+rule MoveTasks {
+    when: MoveTasks(space, tasks, shift, reason?, actor)
+    requires: tasks.all(t => t.editable_by(actor))
+    requires: tasks.all(t => t.project.workspace = space)
+    requires: shift != 0.days
+    -- One reason covers every guarded milestone in the selection.
+    requires: not tasks.any(t => t.guards_milestone_move) or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    ensures:
+        for t in tasks:
+            t.start = t.start + shift
+            t.end = t.end + shift
+    ensures: TasksMoved(tasks: tasks, shift: shift, actor: actor)
+    ensures: ScheduleChanged(space: space, actor: actor, directly_changed: tasks, move_reason: reason)
+}
+
+rule ResizeTaskEnd {
+    when: ResizeTaskEnd(task, new_end, reason?, actor)
+    requires: task.editable_by(actor)
+    let resulting_end = if new_end > task.start: new_end else: task.start + config.min_task_duration
+    requires: not task.guards_milestone_move or resulting_end = task.end or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    ensures: task.end = resulting_end
+    ensures: TaskResized(task: task, actor: actor)
+    ensures: ScheduleChanged(space: task.project.workspace, actor: actor, directly_changed: {task}, move_reason: reason)
+}
+
+rule ResizeTaskStart {
+    when: ResizeTaskStart(task, new_start, actor)
+    requires: task.editable_by(actor)
+    ensures: task.start = if new_start < task.end: new_start else: task.end - config.min_task_duration
+    ensures: TaskResized(task: task, actor: actor)
+    ensures: ScheduleChanged(space: task.project.workspace, actor: actor)
+}
+
+-- Deleting a task deletes its linked milestone (announced) and its links.
+-- Successors are not pulled back.
+rule DeleteTask {
+    when: DeleteTask(task, actor)
+    requires: task.editable_by(actor)
+    let space = task.project.workspace
+    let task_title = task.title
+    let linked = task.milestone
+    ensures:
+        if exists linked:
+            MilestoneDeleted(project: linked.project, milestone_title: linked.title, actor: actor, announce: not linked.is_placeholder, milestone_key: identity(linked), last_state: snapshot_of(linked))
+            not exists linked
+    ensures:
+        for d in task.predecessor_links + task.successor_links:
+            not exists d
+    ensures: not exists task
+    ensures: TaskDeleted(workspace: space, task_title: task_title, actor: actor)
+}
+
+-- ===== Dependencies & auto-cascade ========================
+
+rule AddDependency {
+    when: AddDependency(space, predecessor, successor, actor)
+    requires: predecessor.editable_by(actor) and successor.editable_by(actor)
+    requires: predecessor != successor
+    requires: predecessor.project.workspace = space and successor.project.workspace = space
+    requires: not exists Dependency{predecessor, successor}
+    requires: not has_dependency_path(successor, predecessor)
+    ensures:
+        let dependency = Dependency.created(predecessor: predecessor, successor: successor, created_at: now)
+        DependencyCreated(dependency: dependency, actor: actor)
+    ensures: ScheduleChanged(space: space, actor: actor)
+}
+
+-- Removing a link never moves tasks: slack created by an earlier push stays.
+rule RemoveDependency {
+    when: RemoveDependency(dependency, actor)
+    requires: dependency.predecessor.editable_by(actor) and dependency.successor.editable_by(actor)
+    let space = dependency.predecessor.project.workspace
+    let predecessor = dependency.predecessor
+    let successor = dependency.successor
+    ensures: not exists dependency
+    ensures: DependencyRemoved(workspace: space, predecessor: predecessor, successor: successor, actor: actor)
+}
+
+-- Forward-only, slack-preserving cascade. Whenever a task now ends after a
+-- successor starts, the successor (and transitively its successors) is pushed
+-- later by exactly the overlap, keeping its duration. Pulling a task earlier
+-- or shortening it never moves anything.
+rule CascadeSchedule {
+    when: ScheduleChanged(space, actor, excluded_milestone?, directly_changed?, move_reason?)
+    ensures:
+        for t in Tasks where project.workspace = space:
+            let shift = cascade_shift(t)
+            if shift > 0.days:
+                t.start = t.start + shift
+                t.end = t.end + shift
+    ensures: ScheduleSettled(space: space, actor: actor, excluded_milestone: excluded_milestone, directly_changed: directly_changed, move_reason: move_reason)
+
+    @guidance
+        -- cascade_shift(t) is the least non-negative offset such that, after all
+        -- tasks are shifted by their own offsets, t.start >= p.end for every
+        -- predecessor p (the fixed point of repeated pushes over the acyclic graph).
+        -- Shifted tasks get no activity entry of their own: the entry for the
+        -- change that caused the cascade carries how many tasks it shifted
+        -- (notifications.allium, ActivityEvent.cascaded_count).
+        -- The cascade moves downstream tasks even if the actor may not edit them,
+        -- and needs no reason for the milestones it moves.
+}
+
+-- Task-linked milestones always sit at their task's exclusive end and in
+-- their task's project. A direct move of a linked milestone (excluded_milestone)
+-- reports its own change, with its reason, and is not reported again here.
+-- Milestones of the tasks the actor changed (directly_changed) carry the
+-- actor's reason; milestones moved only by the cascade carry none.
+rule SyncLinkedMilestones {
+    when: ScheduleSettled(space, actor, excluded_milestone?, directly_changed?, move_reason?)
+    for m in Milestones where task != null and task.project.workspace = space and (date != task.end or project != task.project):
+        let previous_date = m.date
+        let previous_project = m.project
+        ensures:
+            m.date = m.task.end
+            m.project = m.task.project
+        ensures:
+            if (excluded_milestone = null or m != excluded_milestone) and m.date != previous_date:
+                MilestoneMoved(
+                    milestone: m,
+                    previous_date: previous_date,
+                    move_reason: if directly_changed != null and m.task in directly_changed: truncated(trimmed(move_reason ?? ""), config.max_move_reason_length) else: null,
+                    actor: actor,
+                    announce: not m.is_placeholder
+                )
+            if (excluded_milestone = null or m != excluded_milestone) and m.project != previous_project:
+                MilestoneProjectChanged(milestone: m, previous_project: previous_project, actor: actor, announce: not m.is_placeholder)
+}
+
+-- ===== Milestones =========================================
+
+rule CreateMilestone {
+    when: CreateMilestone(project, title, date, actor)
+    requires: project.led_by(actor)
+    ensures:
+        let milestone = Milestone.created(
+            project: project,
+            task: null,
+            title: if is_blank(title): "Milestone" else: trimmed(title),
+            description: "",
+            date: date,
+            require_move_reason: false,
+            -- The chart always creates with the default title and opens the editor.
+            -- Detection by title is intended, also for MCP: a milestone
+            -- titled exactly the default is a placeholder until renamed.
+            is_placeholder: trimmed(title) = config.default_milestone_title,
+            created_at: now
+        )
+        MilestoneCreated(milestone: milestone, actor: actor)
+        if not milestone.is_placeholder:
+            MilestonePublished(milestone: milestone, actor: actor)
+}
+
+rule EditMilestoneDetails {
+    when: EditMilestoneDetails(milestone, title?, description?, actor)
+    requires: milestone.project.led_by(actor)
+    let previous_title = milestone.title
+    let previous_description = milestone.description
+    ensures:
+        if title != null and not is_blank(title): milestone.title = trimmed(title)
+        if description != null: milestone.description = description
+    ensures: MilestoneDetailsChanged(milestone: milestone, actor: actor, announce: not milestone.is_placeholder, previous_title: previous_title, previous_description: previous_description)
+    ensures: MilestoneEdited(milestone: milestone, actor: actor)
+}
+
+-- Moving a milestone that requires a reason needs a reason of at least
+-- min_move_reason_length characters (enforced at the interface boundary).
+-- Reasons are recorded with the move, truncated to max_move_reason_length.
+rule MoveFreeMilestone {
+    when: MoveMilestone(milestone, new_date, reason?, actor)
+    requires: milestone.project.led_by(actor)
+    requires: milestone.task = null
+    requires: not milestone.require_move_reason or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    let previous_date = milestone.date
+    ensures: milestone.date = new_date
+    ensures:
+        if milestone.date != previous_date:
+            MilestoneMoved(milestone: milestone, previous_date: previous_date, move_reason: truncated(trimmed(reason ?? ""), config.max_move_reason_length), actor: actor, announce: not milestone.is_placeholder)
+    ensures: MilestoneEdited(milestone: milestone, actor: actor)
+}
+
+-- Moving a linked milestone resizes its task's end (keeping at least one day)
+-- and cascades; the milestone lands on the task's new end.
+rule MoveLinkedMilestone {
+    when: MoveMilestone(milestone, new_date, reason?, actor)
+    requires: milestone.project.led_by(actor)
+    requires: milestone.task != null
+    requires: not milestone.require_move_reason or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    let task = milestone.task
+    let previous_date = milestone.date
+    let new_end = if new_date > task.start: new_date else: task.start + config.min_task_duration
+    ensures:
+        task.end = new_end
+        milestone.date = new_end
+        milestone.project = task.project
+    ensures:
+        if milestone.date != previous_date:
+            MilestoneMoved(milestone: milestone, previous_date: previous_date, move_reason: truncated(trimmed(reason ?? ""), config.max_move_reason_length), actor: actor, announce: not milestone.is_placeholder)
+    ensures: ScheduleChanged(space: task.project.workspace, actor: actor, excluded_milestone: milestone)
+    ensures: MilestoneEdited(milestone: milestone, actor: actor)
+}
+
+-- Only free milestones change project directly; linked ones follow their task.
+rule ChangeMilestoneProject {
+    when: ChangeMilestoneProject(milestone, project, actor)
+    -- The actor must lead both the milestone's current and its new project.
+    requires: milestone.project.led_by(actor) and project.led_by(actor)
+    requires: milestone.task = null
+    requires: project.workspace = milestone.project.workspace
+    let previous_project = milestone.project
+    ensures: milestone.project = project
+    ensures:
+        if project != previous_project:
+            MilestoneProjectChanged(milestone: milestone, previous_project: previous_project, actor: actor, announce: not milestone.is_placeholder)
+    ensures: MilestoneEdited(milestone: milestone, actor: actor)
+}
+
+-- Connect from the milestone side: only to a task in the same project whose
+-- end already equals the milestone date and that has no milestone yet.
+-- Like linking from the task side (LinkTaskToMilestone), the milestone then
+-- jumps to the task's end date, with a reason if it requires one.
+rule LinkMilestoneToTask {
+    when: LinkMilestoneToTask(milestone, task, reason?, actor)
+    requires: milestone.project.led_by(actor)
+    requires: task.project = milestone.project
+    requires: not exists task.milestone
+    requires: not milestone.require_move_reason or milestone.date = task.end or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    ensures: milestone.task = task
+    ensures: MilestoneSettingsChanged(milestone: milestone, actor: actor)
+    ensures: MilestoneEdited(milestone: milestone, actor: actor)
+    ensures: ScheduleChanged(space: task.project.workspace, actor: actor, directly_changed: {task}, move_reason: reason)
+}
+
+-- Unlinking keeps the milestone's current date and project.
+rule UnlinkMilestoneFromTask {
+    when: UnlinkMilestoneFromTask(milestone, actor)
+    requires: milestone.project.led_by(actor)
+    requires: milestone.task != null
+    ensures: milestone.task = null
+    ensures: MilestoneSettingsChanged(milestone: milestone, actor: actor)
+    ensures: MilestoneEdited(milestone: milestone, actor: actor)
+}
+
+-- A PM governance control: project leads cannot set or clear it, even on
+-- their own project, so committed dates cannot be quietly unguarded.
+rule SetMilestoneRequiresMoveReason {
+    when: SetMilestoneRequiresMoveReason(milestone, required, actor)
+    requires: milestone.project.workspace.has_pm(actor)
+    ensures: milestone.require_move_reason = required
+    ensures: MilestoneSettingsChanged(milestone: milestone, actor: actor)
+    ensures: MilestoneEdited(milestone: milestone, actor: actor)
+}
+
+-- The first edit that gives a placeholder real content (a non-default title
+-- or a description) publishes it: subscribers hear "created" then, instead of
+-- the individual changes. Edits that leave the default content stay silent.
+rule PublishPlaceholderMilestone {
+    when: MilestoneEdited(milestone, actor)
+    requires: milestone.is_placeholder
+    requires: not milestone.has_default_content
+    ensures: milestone.is_placeholder = false
+    ensures: MilestonePublished(milestone: milestone, actor: actor)
+}
+
+rule DeleteMilestone {
+    when: DeleteMilestone(milestone, actor)
+    requires: milestone.project.led_by(actor)
+    let project = milestone.project
+    let title = milestone.title
+    let announce = not milestone.is_placeholder
+    let milestone_key = identity(milestone)
+    let last_state = snapshot_of(milestone)
+    ensures: not exists milestone
+    ensures: MilestoneDeleted(project: project, milestone_title: title, actor: actor, announce: announce, milestone_key: milestone_key, last_state: last_state)
+}
+
+-- ===== Project journal ====================================
+
+rule AddJournalEntry {
+    when: AddJournalEntry(project, kind, body, actor)
+    requires: kind in {note, question, decision, update}
+    requires: not is_blank(body)
+    requires: length(body) <= config.max_journal_body_length
+    ensures: ProjectJournalEntry.created(
+        project: project,
+        parent: null,
+        author: actor,
+        author_label: actor.username,
+        kind: kind,
+        body: trimmed(body),
+        phase: project.phase,
+        previous_phase: null,
+        resolved_at: null,
+        created_at: now,
+        edited_at: null
+    )
+}
+
+-- Replies attach to a top-level entry (including phase entries) and are notes.
+rule ReplyToJournalEntry {
+    when: ReplyToJournalEntry(entry, body, actor)
+    requires: entry.parent = null
+    requires: not is_blank(body)
+    requires: length(body) <= config.max_journal_body_length
+    ensures: ProjectJournalEntry.created(
+        project: entry.project,
+        parent: entry,
+        author: actor,
+        author_label: actor.username,
+        kind: note,
+        body: trimmed(body),
+        phase: entry.project.phase,
+        previous_phase: null,
+        resolved_at: null,
+        created_at: now,
+        edited_at: null
+    )
+}
+
+-- Phase history is permanent: it can be replied to but never edited or deleted.
+rule EditJournalEntry {
+    when: EditJournalEntry(entry, body, actor)
+    requires: entry.kind != phase
+    requires: not is_blank(body)
+    requires: length(body) <= config.max_journal_body_length
+    requires: trimmed(body) != entry.body
+    ensures:
+        entry.body = trimmed(body)
+        entry.edited_at = now
+}
+
+rule DeleteJournalEntry {
+    when: DeleteJournalEntry(entry, actor)
+    requires: entry.kind != phase
+    ensures:
+        for r in entry.replies:
+            not exists r
+        not exists entry
+}
+
+rule ToggleQuestionResolved {
+    when: ToggleQuestionResolved(entry, actor)
+    requires: entry.kind = question
+    requires: entry.parent = null
+    ensures: entry.resolved_at = if entry.resolved_at = null: now else: null
+}
+
+------------------------------------------------------------
+-- Invariants
+------------------------------------------------------------
+
+invariant FinishToStartRespected {
+    for d in Dependencies:
+        d.successor.start >= d.predecessor.end
+}
+
+invariant UniqueDependencyEdge {
+    for a in Dependencies:
+        for b in Dependencies:
+            a != b implies not (a.predecessor = b.predecessor and a.successor = b.successor)
+}
+
+invariant DependencyWithinWorkspace {
+    for d in Dependencies:
+        d.predecessor.project.workspace = d.successor.project.workspace
+}
+
+invariant DependenciesAcyclic {
+    for d in Dependencies:
+        not has_dependency_path(d.successor, d.predecessor)
+}
+
+invariant LinkedMilestoneFollowsTask {
+    for m in Milestones:
+        m.task != null implies (m.date = m.task.end and m.project = m.task.project)
+}
+
+invariant OneMilestonePerTask {
+    for a in Milestones:
+        for b in Milestones:
+            (a != b and a.task != null) implies a.task != b.task
+}
+
+invariant AssigneesBelongToWorkspace {
+    for t in Tasks:
+        t.assignees.all(p => p.workspace = t.project.workspace)
+}
+
+invariant ResponsiblePeopleBelongToWorkspace {
+    for p in Projects:
+        p.responsible_people.all(r => r.workspace = p.workspace)
+}
+
+------------------------------------------------------------
+-- Actor Declarations
+------------------------------------------------------------
+
+-- Workspace PMs plus the project's explicitly responsible people.
+actor ProjectLead {
+    within: Project
+    identified_by: workspace/User where within.led_by(this)
+}
+
+-- Project leads, the task's assignees, and any member while it is unassigned.
+actor TaskEditor {
+    within: Task
+    identified_by: workspace/User where within.editable_by(this)
+}
+
+------------------------------------------------------------
+-- Surfaces
+------------------------------------------------------------
+
+-- The Gantt chart and its popovers, open to every workspace member. Each
+-- control is offered only to those its rule allows (see Permissions above).
+surface PlanningChart {
+    facing member: workspace/Member
+    context space: workspace/Workspace
+
+    let projects = Projects where workspace = space
+
+    exposes:
+        for project in projects:
+            project.name
+            project.phase
+            project.is_completed
+            project.is_active
+            project.lacks_future_milestone
+            project.responsible_people
+            for task in project.tasks:
+                task.title
+                task.start
+                task.end
+                task.status
+                task.assignees
+                task.predecessor_links
+                task.successor_links
+            for milestone in project.milestones:
+                milestone.title
+                milestone.date
+                milestone.is_linked
+                milestone.require_move_reason
+
+    provides:
+        CreateProject(space, name, at_top, member)
+        ReorderProjects(space, requested, member) when space.has_pm(member)
+        -- Offered to everyone; the rules reject selections or links that
+        -- include a task the member may not edit.
+        MoveTasks(space, tasks, shift, reason, member)
+        AddDependency(space, predecessor, successor, member)
+        for project in projects:
+            UpdateProjectDetails(project, name, description, member) when project.led_by(member)
+            DeleteProject(project, member)
+                when space.has_pm(member) or (project.created_by = member and project.is_empty)
+            MoveProject(project, direction, member) when space.has_pm(member)
+            ClaimProjectResponsibility(project, person, member)
+                when project.responsible_people.count = 0
+            CreateTask(project, title, start, end, member) when project.led_by(member)
+            CreateMilestone(project, title, date, member) when project.led_by(member)
+            AddJournalEntry(project, kind, body, member)
+            for task in project.tasks:
+                UpdateTask(task, title, description, start, end, target_project, assignees, reason, member) when task.editable_by(member)
+                LinkTaskToMilestone(task, milestone, reason, member) when task.editable_by(member)
+                UnlinkTaskMilestone(task, member) when task.editable_by(member)
+                MoveTask(task, new_start, reason, member) when task.editable_by(member)
+                ResizeTaskStart(task, new_start, member) when task.editable_by(member)
+                ResizeTaskEnd(task, new_end, reason, member) when task.editable_by(member)
+                DeleteTask(task, member) when task.editable_by(member)
+                for dependency in task.successor_links:
+                    RemoveDependency(dependency, member)
+                        when dependency.predecessor.editable_by(member) and dependency.successor.editable_by(member)
+            for milestone in project.milestones:
+                EditMilestoneDetails(milestone, title, description, member) when project.led_by(member)
+                MoveMilestone(milestone, new_date, reason, member) when project.led_by(member)
+                ChangeMilestoneProject(milestone, target_project, member) when project.led_by(member)
+                LinkMilestoneToTask(milestone, task, reason, member) when project.led_by(member)
+                UnlinkMilestoneFromTask(milestone, member) when project.led_by(member)
+                DeleteMilestone(milestone, member) when project.led_by(member)
+            for entry in project.top_level_entries:
+                ReplyToJournalEntry(entry, body, member)
+
+    @guarantee InactiveProjectsHidden
+        -- Inactive projects (completed, parked, dropped) are hidden unless the
+        -- viewer chooses to show them; shown, they sort after active projects.
+
+    @guarantee WorkspaceScoped
+        -- Every object offered or accepted belongs to the member's current
+        -- workspace; ids from other workspaces behave as not found.
+}
+
+-- The reason dialog shown when a milestone's date changes.
+surface MilestoneMoveReasonPrompt {
+    facing member: workspace/Member
+    context space: workspace/Workspace
+
+    let milestones = Milestones where project.workspace = space
+
+    exposes:
+        space.prompt_milestone_move_reason
+        for milestone in milestones:
+            milestone.title
+            milestone.date
+            milestone.require_move_reason
+
+    provides:
+        for milestone in milestones:
+            MoveMilestone(milestone, new_date, reason, member)
+                when milestone.project.led_by(member) and (milestone.require_move_reason or space.prompt_milestone_move_reason)
+
+    @guarantee RequiredReasonAlwaysRequested
+        -- When the milestone requires a reason, the dialog is shown and cannot be
+        -- confirmed with fewer than min_move_reason_length characters, even if
+        -- the workspace prompt setting is off.
+    @guarantee OptionalReasonOnlyWhenPrompting
+        -- When the milestone does not require a reason, the dialog is offered
+        -- (reason optional) only if the workspace's prompt_milestone_move_reason
+        -- setting is on; otherwise the move commits without a dialog.
+    @guarantee CancelKeepsOriginalDate
+        -- Dismissing the dialog leaves the milestone where it was.
+    @guarantee RequiredReasonOnTaskChanges
+        -- Dragging, resizing, editing or linking a task in a way that would
+        -- move a milestone requiring a reason opens the same dialog, with the
+        -- same minimum length; dismissing it cancels the task change. Moves
+        -- caused only by the dependency cascade never ask.
+
+    @guidance
+        -- The dialog may prefill the reason from a still-open notification batch
+        -- for this milestone (owned by notifications.allium) and offers canned
+        -- reasons (dependency delayed, scope changed, resource availability,
+        -- external commitment, waiting for feedback).
+}
+
+-- Project detail page and notebook, for PMs and the project's responsible people.
+surface ProjectStewardship {
+    facing lead: ProjectLead
+    context project: Project
+
+    exposes:
+        project.name
+        project.description
+        project.phase
+        project.public_roadmap_visible
+        project.responsible_people
+        project.open_questions
+        for entry in project.top_level_entries:
+            entry.kind
+            entry.body
+            entry.author_label
+            entry.replies
+
+    provides:
+        UpdateProjectDetails(project, name, description, lead)
+        SetResponsiblePeople(project, people, lead)
+        SetPublicRoadmapVisibility(project, visible, lead)
+        ChangeProjectPhase(project, new_phase, reason, lead)
+        SetProjectCompleted(project, mark_completed, lead)
+        DeleteProject(project, lead) when project.workspace.has_pm(lead)
+        for entry in project.journal:
+            EditJournalEntry(entry, body, lead) when entry.kind != phase
+            DeleteJournalEntry(entry, lead) when entry.kind != phase
+            ToggleQuestionResolved(entry, lead) when entry.kind = question and entry.parent = null
+
+    @guarantee AuthorsManageOwnEntries
+        -- Independently of this surface, the author of a journal entry may edit
+        -- or delete it (unless it is a phase entry) and resolve/unresolve their
+        -- own question.
+}
+
+-- The full-page task editor.
+surface TaskDetail {
+    facing editor: TaskEditor
+    context task: Task
+
+    exposes:
+        task.title
+        task.description
+        task.start
+        task.end
+        task.status
+        task.duration
+        task.assignees
+        task.milestone
+        task.predecessor_links
+        task.successor_links
+
+    provides:
+        UpdateTask(task, title, description, start, end, target_project, assignees, reason, editor)
+        LinkTaskToMilestone(task, milestone, reason, editor)
+        UnlinkTaskMilestone(task, editor)
+}
+
+-- PM-only planning controls.
+surface PlanningAdministration {
+    facing pm: workspace/PM
+    context space: workspace/Workspace
+
+    let projects = Projects where workspace = space
+
+    provides:
+        for project in projects:
+            MoveProjectToWorkspace(project, target, pm)
+            for milestone in project.milestones:
+                SetMilestoneRequiresMoveReason(milestone, required, pm)
+}
+
+------------------------------------------------------------
+-- Open Questions
+------------------------------------------------------------

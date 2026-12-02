@@ -1,0 +1,65 @@
+[
+  {
+    "file": "notifications.allium",
+    "code": "allium.status.unreachableValue",
+    "message": "Status 'cancelled' in entity 'NotificationBatch'",
+    "reason": "Checker bug: a status value shared by two entities (NotificationBatch and TeamsDelivery both have 'cancelled') is credited to only one of them, even with typed entity triggers. Rules that set it: DiscardSummaryWithoutNetChange, CancelSummaryForReplacedWebhook, MergeIntoPendingChange (when a change moves to another project's summary).",
+    "issue": "https://github.com/juxt/allium-tools/issues/18 (closed, but still reproduces in allium 3.7.2; the regression is not reported)"
+  },
+  {
+    "file": "notifications.allium",
+    "code": "allium.status.unwitnessedTransition",
+    "message": "'open' → 'cancelled' on entity 'NotificationBatch'",
+    "reason": "Same shared-status-value bug as above.",
+    "issue": "https://github.com/juxt/allium-tools/issues/18"
+  },
+  {
+    "file": "notifications.allium",
+    "code": "allium.status.unwitnessedTransition",
+    "message": "'pending' → 'cancelled' on entity 'TeamsDelivery'",
+    "reason": "Same shared-status-value bug. Witnessed by CancelDueDeliveryForReplacedWebhook.",
+    "issue": "https://github.com/juxt/allium-tools/issues/18"
+  },
+  {
+    "file": "notifications.allium",
+    "code": "allium.status.unwitnessedTransition",
+    "message": "'sending' → 'cancelled' on entity 'TeamsDelivery'",
+    "reason": "Same shared-status-value bug. Witnessed by CancelInterruptedDeliveryForReplacedWebhook.",
+    "issue": "https://github.com/juxt/allium-tools/issues/18"
+  },
+  {
+    "file": "planning.allium",
+    "code": "allium.definition.unused",
+    "message": "Value 'TaskStatus'",
+    "reason": "Used as the value set of the derived Task.status; derived values carry no type annotation, so the checker cannot see the use.",
+    "issue": null
+  },
+  {
+    "file": "planning.allium",
+    "code": "allium.definition.unused",
+    "message": "Value 'MoveDirection'",
+    "reason": "Type of the untyped MoveProject(project, direction, actor) trigger parameter. Trigger parameters cannot carry types, so the checker cannot see the use.",
+    "issue": null
+  },
+  {
+    "file": "workload.allium",
+    "code": "allium.definition.unused",
+    "message": "Value 'CategoryShare'",
+    "reason": "Element type of SubmitWorkloadEstimate's category_shares parameter. Trigger parameters cannot carry types.",
+    "issue": null
+  },
+  {
+    "file": "workload.allium",
+    "code": "allium.definition.unused",
+    "message": "Value 'ProjectShare'",
+    "reason": "Element type of SubmitWorkloadEstimate's project_shares parameter. Trigger parameters cannot carry types.",
+    "issue": null
+  },
+  {
+    "file": "workspace.allium",
+    "code": "allium.surface.unusedBinding",
+    "message": "Surface 'InvitationLanding' binding 'invitee'",
+    "reason": "The anonymous visitor is named for readability; the landing page exposes nothing per visitor.",
+    "issue": null
+  }
+]

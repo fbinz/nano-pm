@@ -90,3 +90,10 @@ messages lang:
 # Compile every .po into the .mo binaries Django loads at runtime.
 messages-compile:
     cd src && uv run python manage.py compilemessages
+
+# --- Allium specs -----------------------------------------------------------
+
+# Check specs/*.allium, ignoring the known checker false positives listed in
+# specs/known-diagnostics.json. Fails only on new warnings or errors.
+specs:
+    python3 specs/check.py
