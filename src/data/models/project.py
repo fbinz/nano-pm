@@ -46,11 +46,6 @@ class Project(models.Model):
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")
     phase = models.CharField(max_length=20, choices=ProjectPhase.choices, default=ProjectPhase.IDEA)
-    outcome = models.TextField(blank=True, default="")
-    scope = models.TextField(blank=True, default="")
-    constraints = models.TextField(blank=True, default="")
-    checkpoint = models.CharField(max_length=500, blank=True, default="")
-    checkpoint_date = models.DateField(null=True, blank=True)
     public_roadmap_visible = models.BooleanField(default=False)
     responsible_people = models.ManyToManyField(
         "data.Person",

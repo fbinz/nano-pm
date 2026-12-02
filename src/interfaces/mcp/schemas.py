@@ -82,11 +82,6 @@ class ProjectCreate(Mutation, kw_only=True):
 
 
 class ProjectUpdate(ObjectChange, kw_only=True):
-    outcome: Text = UNSET
-    scope: Text = UNSET
-    constraints: Text = UNSET
-    checkpoint: Annotated[str, msgspec.Meta(max_length=500)] = UNSET
-    checkpoint_date: date | None = UNSET
     name: Name = UNSET
     description: Text = UNSET
     color: Annotated[

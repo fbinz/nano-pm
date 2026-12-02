@@ -26,11 +26,6 @@ class Project(Revision):
     responsible_person_ids: list[int]
     public_roadmap_visible: bool
     phase: str
-    outcome: NotRequired[str]
-    scope: NotRequired[str]
-    constraints: NotRequired[str]
-    checkpoint: NotRequired[str]
-    checkpoint_date: NotRequired[str | None]
     description: NotRequired[str]
 
 

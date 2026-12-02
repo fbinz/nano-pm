@@ -17,7 +17,7 @@ from data.models.project import PROJECT_COLORS
 
 PROJECT_FIELDS = [
     "name", "description", "color", "order", "completed_at", "public_roadmap_visible",
-    "phase", "outcome", "scope", "constraints", "checkpoint", "checkpoint_date",
+    "phase",
 ]
 
 
@@ -72,11 +72,6 @@ def update_project(
     color: str | None = None,
     responsible_person_ids: list[int] | None = None,
     public_roadmap_visible: bool | None = None,
-    outcome: str | None = None,
-    scope: str | None = None,
-    constraints: str | None = None,
-    checkpoint: str | None = None,
-    checkpoint_date=...,
     actor=None,
 ) -> Project | None:
     try:
@@ -85,10 +80,7 @@ def update_project(
         )
     except Project.DoesNotExist:
         return None
-    update_fields = [
-        "name", "description", "color", "public_roadmap_visible",
-        "outcome", "scope", "constraints", "checkpoint", "checkpoint_date",
-    ]
+    update_fields = ["name", "description", "color", "public_roadmap_visible"]
     before = _project_values(proj, update_fields)
     if name is not None:
         proj.name = name
@@ -98,15 +90,6 @@ def update_project(
         proj.color = color
     if public_roadmap_visible is not None:
         proj.public_roadmap_visible = public_roadmap_visible
-    brief_values = {
-        "outcome": outcome, "scope": scope,
-        "constraints": constraints, "checkpoint": checkpoint,
-    }
-    for field, value in brief_values.items():
-        if value is not None:
-            setattr(proj, field, value)
-    if checkpoint_date is not ...:
-        proj.checkpoint_date = checkpoint_date
     proj.save()
     if responsible_person_ids is not None:
         valid_ids = Person.objects.filter(

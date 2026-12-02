@@ -747,8 +747,10 @@ print(json.dumps({'token':legacy_token,'policy':MCPMutationReceipt.objects.get(o
     const api = await mcp.setup(page);
     let project = (await api.mutate('create_project', { name: 'An early possibility' })).item;
     expect(project.phase).toBe('idea');
-    project = (await api.mutate('update_project', { id: project.id, if_match: project.revision, outcome: 'Learn what users need', checkpoint: 'Review findings', checkpoint_date: '2030-07-18' })).item;
-    expect(project.outcome).toBe('Learn what users need');
+    // Projects carry no brief fields (outcome, scope, constraints, checkpoint).
+    const brief = await api.raw('update_project', { ...api.scope, operation_id: mcp.randomUUID(), id: project.id, if_match: project.revision, outcome: 'Learn what users need' });
+    expect(JSON.stringify(brief)).toMatch(/unknown field/i);
+    for (const field of ['outcome', 'scope', 'constraints', 'checkpoint', 'checkpoint_date']) expect(project).not.toHaveProperty(field);
     const args = { ...api.scope, operation_id: mcp.randomUUID(), id: project.id, if_match: project.revision, phase: 'discovery', reason: 'Talk to users first' };
     const changed = await api.call('set_project_phase', args);
     expect(changed.item.id).toBe(project.id);
@@ -7323,10 +7325,6 @@ print(json.dumps(True))
     expect(await postForm(page, `/projects/${id}/phase/`, { phase: 'invalid' })).toBe(400);
     await page.reload();
     await expect(page.locator('[data-journal-entry]')).toHaveCount(0);
-    await mcp.db(`
-Project.objects.filter(pk=${id}).update(outcome='Confidential success criterion', constraints='Confidential budget concern')
-print(json.dumps(True))
-`);
     await page.getByLabel('Journal entry', { exact: true }).fill('Confidential discussion');
     await page.getByRole('button', { name: 'Post entry', exact: true }).click();
     const entry = await page.locator('[data-journal-entry]').getAttribute('data-journal-entry');
@@ -7512,36 +7510,22 @@ print(json.dumps(entries[0].id))
 });
 
 test.describe('project detail editing', () => {
-  test('project brief and editor omit extra planning fields without erasing stored values', async ({ appPage: page }) => {
+  test('project brief and editor show only description and responsible people', async ({ appPage: page }) => {
     const id = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
-    const legacy = {
-      outcome: 'Existing desired outcome', scope: 'Existing scope', constraints: 'Existing constraints',
-      checkpoint: 'Existing checkpoint', checkpoint_date: '2030-07-18',
-    };
-    await mcp.db(`
-Project.objects.filter(pk=${id}).update(**${JSON.stringify(legacy)})
-print(json.dumps(True))
-`);
+    const fields = await mcp.db(`print(json.dumps([f.name for f in Project._meta.get_fields()]))`);
+    for (const field of ['outcome', 'scope', 'constraints', 'checkpoint', 'checkpoint_date']) expect(fields).not.toContain(field);
     await page.goto(`/projects/${id}/`);
     const brief = page.getByRole('region', { name: 'Project overview', exact: true });
     await expect(brief.locator('h3')).toHaveText(['Description', 'Responsible people']);
-    await expect(brief.locator('.project-checkpoint')).toHaveCount(0);
-    for (const text of Object.values(legacy)) await expect(brief).not.toContainText(text);
     await page.getByRole('link', { name: 'Project', exact: true }).click();
     const editor = page.locator('#project-detail-editor');
-    await expect(editor.locator('[name="outcome"], [name="scope"], [name="constraints"], [name="checkpoint"], [name="checkpoint_date"]')).toHaveCount(0);
     await editor.getByLabel('Description', { exact: true }).fill('A simpler project brief.');
     await editor.getByRole('button', { name: 'Save project', exact: true }).click();
     await expect(page.getByRole('status')).toHaveText('Project saved.');
-    const stored = await mcp.db(`
-print(json.dumps(Project.objects.filter(pk=${id}).values('outcome', 'scope', 'constraints', 'checkpoint', 'checkpoint_date').get(), default=str))
-`);
-    expect(stored).toEqual(legacy);
     await signInAs(page, 'member1');
     await page.goto(`/projects/${id}/?tab=project`);
     await expect(brief.locator('h3')).toHaveText(['Description', 'Responsible people']);
     await expect(brief).toContainText('A simpler project brief.');
-    for (const text of Object.values(legacy)) await expect(brief).not.toContainText(text);
   });
 
   test('project color picker supports swatches keyboard and validation', async ({ appPage: page }, testInfo) => {

@@ -72,7 +72,7 @@ def project(obj, detail=True):
         ),
         list(obj.journal.order_by("id").values_list("id", "resolved_at")),
     ]
-    brief = fields(obj, "description outcome scope constraints checkpoint checkpoint_date")
+    brief = fields(obj, "description")
     revision_data = {**data, **brief}
     result = dto(revision_data, children)
     if not detail:
