@@ -49,7 +49,10 @@ def create_project(
         next_order = orders[-1] + 1.0
     if color is None:
         color = PROJECT_COLORS[len(orders) % len(PROJECT_COLORS)]
-    project = Project.objects.create(workspace=workspace, name=name, color=color, order=next_order)
+    project = Project.objects.create(
+        workspace=workspace, name=name, color=color, order=next_order,
+        created_by=actor if getattr(actor, "is_authenticated", False) else None,
+    )
     log_activity(
         workspace=workspace,
         actor=actor,

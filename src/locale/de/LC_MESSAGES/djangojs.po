@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nano-pm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-03 14:10+0100\n"
+"POT-Creation-Date: 2026-12-02 21:39+0100\n"
 "PO-Revision-Date: 2026-05-30 13:00+0200\n"
 "Last-Translator: nano-pm\n"
 "Language-Team: German\n"
@@ -36,35 +36,35 @@ msgstr ""
 "Datum als Vorschau anzuzeigen, und zum Platzieren klicken. Zum Abbrechen "
 "Escape drücken."
 
-#: static/js/nano.js:527 static/js/nano.js:550
+#: static/js/nano.js:546 static/js/nano.js:569
 msgid "New task"
 msgstr "Neue Aufgabe"
 
-#: static/js/nano.js:529
+#: static/js/nano.js:548
 msgid "Click or drag the timeline to schedule it"
 msgstr "Zeitachse anklicken oder ziehen, um sie einzuplanen"
 
-#: static/js/nano.js:534
+#: static/js/nano.js:553
 msgid "Cancel new task"
 msgstr "Neue Aufgabe abbrechen"
 
-#: static/js/nano.js:545
+#: static/js/nano.js:564
 msgid "Schedule new task"
 msgstr "Neue Aufgabe einplanen"
 
-#: static/js/nano.js:745
+#: static/js/nano.js:755
 msgid "day"
 msgstr "Tag"
 
-#: static/js/nano.js:745
+#: static/js/nano.js:755
 msgid "days"
 msgstr "Tage"
 
-#: static/js/nano.js:746
+#: static/js/nano.js:756
 msgid "later"
 msgstr "später"
 
-#: static/js/nano.js:746
+#: static/js/nano.js:756
 msgid "earlier"
 msgstr "früher"
 

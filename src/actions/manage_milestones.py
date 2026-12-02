@@ -124,15 +124,17 @@ def update_milestone(
                 m.task = None
                 m.save(update_fields=["task", "updated_at"])
         else:
+            # Connecting from the milestone side moves the milestone to the
+            # task's end, as connecting from the task side does.
             task = Task.objects.filter(
                 id=task_id,
                 project=m.project,
-                end=m.date,
                 milestone__isnull=True,
             ).first()
             if task is not None:
                 m.task = task
-                m.save(update_fields=["task", "updated_at"])
+                m.date = task.end
+                m.save(update_fields=["task", "date", "updated_at"])
     m = Milestone.objects.select_related("project", "task").get(id=m.id)
     after = _milestone_values(m)
     changes = change_set(before, after)

@@ -824,7 +824,11 @@
     const values = Object.fromEntries(new FormData(form).entries());
     delete values.csrfmiddlewaretoken;
     const originalDate = form.dataset.originalDate;
-    const newDate = values.date;
+    // Connecting a task moves the milestone to that task's end date.
+    const connected = values.task_id
+      ? form.querySelector(`#milestone-task-proposals [data-task-id="${values.task_id}"]`)
+      : null;
+    const newDate = connected?.dataset.end || values.date;
     const requireReasonCheckbox = form.elements.require_move_reason;
     const requireReason = form.dataset.requiresMoveReason === 'true'
       || Boolean(requireReasonCheckbox?.checked);

@@ -2,6 +2,7 @@
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.db.models import Q
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
@@ -23,9 +24,13 @@ from data.models.task import status_for_dates
 from readers import get_task
 
 from .detail_forms import TaskDetailForm
+from permissions import led_projects
 from .helpers import (
     can_manage_task, is_pm, parse_iso, patch_chart, patch_created_task, request_data, request_person,
     workspace_context,
+)
+from .guards import (
+    task_editor_required, task_gesture_allowed, task_update_allowed, tasks_gesture_allowed,
 )
 
 
@@ -41,6 +46,7 @@ def task_detail(request: HttpRequest, task_id: int) -> HttpResponse:
     form = TaskDetailForm(
         request.POST if request.method == "POST" else None,
         task=task, workspace=request.workspace,
+        led_projects=led_projects(request, request.workspace),
     ) if can_edit else None
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
@@ -77,7 +83,12 @@ def render_task_popover(request: HttpRequest, task_id: int, *, is_initial: bool 
     task = get_task(request.workspace, task_id)
     if task is None:
         return None
-    projects = list(Project.objects.filter(workspace=request.workspace).only("id", "name"))
+    # Moving a task into another project needs lead rights there.
+    projects = list(
+        Project.objects.filter(workspace=request.workspace)
+        .filter(Q(pk=task.project_id) | Q(pk__in=led_projects(request, request.workspace)))
+        .only("id", "name")
+    )
     people = list(Person.objects.filter(workspace=request.workspace).prefetch_related("teams"))
     preds = list(
         Dependency.objects.filter(successor=task)
@@ -119,6 +130,7 @@ def task_popover(request: HttpRequest, task_id: int):
 
 @require_http_methods(["POST"])
 @login_required
+@task_update_allowed
 @datastar_response
 def task_update(request: HttpRequest, task_id: int):
     title = request.POST.get("title", "").strip() or None
@@ -150,6 +162,7 @@ def task_update(request: HttpRequest, task_id: int):
 
 @require_http_methods(["POST"])
 @login_required
+@task_gesture_allowed
 @datastar_response
 def task_move(request: HttpRequest, task_id: int):
     data = request_data(request)
@@ -162,6 +175,7 @@ def task_move(request: HttpRequest, task_id: int):
 
 @require_http_methods(["POST"])
 @login_required
+@tasks_gesture_allowed
 @datastar_response
 def task_move_many(request: HttpRequest):
     """Bulk-shift a set of tasks by a common day delta."""
@@ -180,6 +194,7 @@ def task_move_many(request: HttpRequest):
 
 @require_http_methods(["POST"])
 @login_required
+@task_gesture_allowed
 @datastar_response
 def task_resize_start(request: HttpRequest, task_id: int):
     data = request_data(request)
@@ -192,6 +207,7 @@ def task_resize_start(request: HttpRequest, task_id: int):
 
 @require_http_methods(["POST"])
 @login_required
+@task_gesture_allowed
 @datastar_response
 def task_resize_end(request: HttpRequest, task_id: int):
     data = request_data(request)
@@ -227,6 +243,7 @@ def task_create(request: HttpRequest):
 
 @require_http_methods(["POST"])
 @login_required
+@task_editor_required
 @datastar_response
 def task_delete_view(request: HttpRequest, task_id: int):
     delete_task(workspace=request.workspace, task_id=task_id, actor=request.user)

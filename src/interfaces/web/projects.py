@@ -31,9 +31,11 @@ from actions.gitlab_matching import reopen_conflict
 from .helpers import (
     collapsed_projects, set_collapsed_projects,
     show_completed, set_show_completed, patch_chart,
-    team_filter, can_manage_project, project_manager_required, request_data,
+    team_filter, can_manage_project, request_data,
     request_person,
 )
+from .guards import project_delete_allowed
+from permissions import can_delete_project
 
 
 @require_http_methods(["GET", "POST"])
@@ -109,6 +111,7 @@ def project_popover(request: HttpRequest, project_id: int):
             colors=PROJECT_COLORS,
             destination_workspaces=destination_workspaces,
             can_manage=can_manage,
+            can_delete=can_delete_project(request, proj),
             current_person=current_person,
             can_assign_self=(
                 current_person is not None
@@ -237,7 +240,7 @@ def toggle_show_completed(request: HttpRequest):
 
 @require_http_methods(["POST"])
 @login_required
-@project_manager_required
+@project_delete_allowed
 @datastar_response
 def project_delete(request: HttpRequest, project_id: int):
     delete_project(workspace=request.workspace, project_id=project_id, actor=request.user)

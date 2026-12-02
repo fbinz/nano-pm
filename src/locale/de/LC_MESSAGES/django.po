@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nano-pm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-01 22:46+0100\n"
+"POT-Creation-Date: 2026-12-02 21:39+0100\n"
 "PO-Revision-Date: 2026-05-30 13:00+0200\n"
 "Last-Translator: nano-pm\n"
 "Language-Team: German\n"
@@ -287,7 +287,7 @@ msgstr "Zuständige"
 msgid "Body"
 msgstr "Text"
 
-#: data/models/activity.py:145 interfaces/web/detail_forms.py:86
+#: data/models/activity.py:145 interfaces/web/detail_forms.py:90
 #: templates/components/screens/gantt/project-popover.html:68
 msgid "Color"
 msgstr "Farbe"
@@ -310,7 +310,7 @@ msgid "Date"
 msgstr "Datum"
 
 #: data/models/activity.py:150 interfaces/web/detail_forms.py:38
-#: interfaces/web/detail_forms.py:84
+#: interfaces/web/detail_forms.py:88
 #: templates/components/screens/gantt/milestone-popover.html:21
 #: templates/components/screens/gantt/project-popover.html:23
 #: templates/components/screens/gantt/task-popover.html:25
@@ -324,7 +324,7 @@ msgstr "Beschreibung"
 msgid "End"
 msgstr "Ende"
 
-#: data/models/activity.py:152 interfaces/web/detail_forms.py:83
+#: data/models/activity.py:152 interfaces/web/detail_forms.py:87
 #: templates/components/screens/gantt/project-popover.html:19
 msgid "Name"
 msgstr "Name"
@@ -344,7 +344,7 @@ msgstr "Vorgänger"
 msgid "Project"
 msgstr "Projekt"
 
-#: data/models/activity.py:156 interfaces/web/detail_forms.py:94
+#: data/models/activity.py:156 interfaces/web/detail_forms.py:98
 #: templates/components/screens/gantt/project-popover.html:34
 #: templates/components/screens/projects/brief.html:6
 #: templates/public/roadmap.html:62
@@ -365,7 +365,7 @@ msgstr "Öffentliche Roadmap aktiviert"
 msgid "Public roadmap title"
 msgstr "Titel der öffentlichen Roadmap"
 
-#: data/models/activity.py:160 interfaces/web/detail_forms.py:82
+#: data/models/activity.py:160 interfaces/web/detail_forms.py:86
 #: templates/components/screens/gantt/project-popover.html:30
 msgid "Visible in public roadmap"
 msgstr "In der öffentlichen Roadmap sichtbar"
@@ -492,7 +492,7 @@ msgstr "In Prüfung"
 msgid "Promising"
 msgstr "Vielversprechend"
 
-#: data/models/idea.py:10 data/models/project.py:33
+#: data/models/idea.py:10 data/models/project.py:34
 msgid "Parked"
 msgstr "Geparkt"
 
@@ -536,55 +536,55 @@ msgstr "Einbezogen"
 msgid "Exempt"
 msgstr "Ausgenommen"
 
-#: data/models/project.py:11
+#: data/models/project.py:12
 msgid "Milestone created"
 msgstr "Meilenstein erstellt"
 
-#: data/models/project.py:12
+#: data/models/project.py:13
 msgid "Milestone date changed"
 msgstr "Meilensteindatum geändert"
 
-#: data/models/project.py:13
+#: data/models/project.py:14
 msgid "Milestone details changed"
 msgstr "Meilensteindetails geändert"
 
-#: data/models/project.py:14
+#: data/models/project.py:15
 msgid "Milestone moved between projects"
 msgstr "Meilenstein zwischen Projekten verschoben"
 
-#: data/models/project.py:15
+#: data/models/project.py:16
 msgid "Milestone deleted"
 msgstr "Meilenstein gelöscht"
 
-#: data/models/project.py:26
+#: data/models/project.py:27
 msgid "Idea"
 msgstr "Idee"
 
-#: data/models/project.py:27
+#: data/models/project.py:28
 msgid "Discovery"
 msgstr "Erkundung"
 
-#: data/models/project.py:28
+#: data/models/project.py:29
 msgid "Shaping"
 msgstr "Ausarbeitung"
 
-#: data/models/project.py:29 data/models/task.py:8
+#: data/models/project.py:30 data/models/task.py:8
 msgid "Planned"
 msgstr "Geplant"
 
-#: data/models/project.py:30
+#: data/models/project.py:31
 msgid "Delivery"
 msgstr "Umsetzung"
 
-#: data/models/project.py:31
+#: data/models/project.py:32
 msgid "Review"
 msgstr "Rückblick"
 
-#: data/models/project.py:32
+#: data/models/project.py:33
 msgid "Completed"
 msgstr "Abgeschlossen"
 
-#: data/models/project.py:34
+#: data/models/project.py:35
 msgid "Dropped"
 msgstr "Verworfen"
 
@@ -711,79 +711,79 @@ msgstr "Meilenstein"
 msgid "No milestone"
 msgstr "Kein Meilenstein"
 
-#: interfaces/web/detail_forms.py:74
+#: interfaces/web/detail_forms.py:78
 msgid "End must be after start."
 msgstr "Das Ende muss nach dem Start liegen."
 
-#: interfaces/web/detail_forms.py:77
+#: interfaces/web/detail_forms.py:81
 msgid "Choose a milestone from the selected project."
 msgstr "Wähle einen Meilenstein aus dem ausgewählten Projekt."
 
-#: interfaces/web/detail_forms.py:88
+#: interfaces/web/detail_forms.py:92
 msgid "Blue"
 msgstr "Blau"
 
-#: interfaces/web/detail_forms.py:88
+#: interfaces/web/detail_forms.py:92
 msgid "Green"
 msgstr "Grün"
 
-#: interfaces/web/detail_forms.py:88
+#: interfaces/web/detail_forms.py:92
 msgid "Amber"
 msgstr "Bernsteingelb"
 
-#: interfaces/web/detail_forms.py:88
+#: interfaces/web/detail_forms.py:92
 msgid "Violet"
 msgstr "Violett"
 
-#: interfaces/web/detail_forms.py:88
+#: interfaces/web/detail_forms.py:92
 msgid "Pink"
 msgstr "Pink"
 
-#: interfaces/web/detail_forms.py:89
+#: interfaces/web/detail_forms.py:93
 msgid "Cyan"
 msgstr "Türkis"
 
-#: interfaces/web/detail_forms.py:89
+#: interfaces/web/detail_forms.py:93
 msgid "Red"
 msgstr "Rot"
 
-#: interfaces/web/detail_forms.py:89
+#: interfaces/web/detail_forms.py:93
 msgid "Lime"
 msgstr "Limettengrün"
 
-#: interfaces/web/detail_forms.py:89
+#: interfaces/web/detail_forms.py:93
 msgid "Orange"
 msgstr "Orange"
 
-#: interfaces/web/detail_forms.py:89
+#: interfaces/web/detail_forms.py:93
 msgid "Sky blue"
 msgstr "Himmelblau"
 
-#: interfaces/web/detail_forms.py:110
+#: interfaces/web/detail_forms.py:114
 msgid "Project name"
 msgstr "Projektname"
 
-#: interfaces/web/detail_forms.py:114
+#: interfaces/web/detail_forms.py:118
 msgid "Project phase"
 msgstr "Projektphase"
 
-#: interfaces/web/detail_forms.py:115
+#: interfaces/web/detail_forms.py:119
 msgid "Reason for phase change"
 msgstr "Grund für den Phasenwechsel"
 
-#: interfaces/web/detail_forms.py:123
+#: interfaces/web/detail_forms.py:127
 msgid "Entry type"
 msgstr "Art des Eintrags"
 
-#: interfaces/web/detail_forms.py:124
+#: interfaces/web/detail_forms.py:128
 msgid "Journal entry"
 msgstr "Journaleintrag"
 
-#: interfaces/web/detail_forms.py:124
+#: interfaces/web/detail_forms.py:128
 msgid "A thought, a conversation, something worth remembering…"
 msgstr "Ein Gedanke, ein Gespräch, etwas, das du festhalten möchtest…"
 
-#: interfaces/web/detail_forms.py:133
+#: interfaces/web/detail_forms.py:137
 #: templates/components/screens/projects/journal-reply-composer.html:11
 msgid "Reply"
 msgstr "Antwort"
@@ -918,7 +918,7 @@ msgstr "Fragen"
 msgid "Updates"
 msgstr "Neuigkeiten"
 
-#: interfaces/web/project_workspace.py:156 interfaces/web/projects.py:221
+#: interfaces/web/project_workspace.py:156 interfaces/web/projects.py:224
 msgid ""
 "Another active project already collects this GitLab prefix. Disable "
 "collection or change its prefix before reopening."
@@ -932,7 +932,7 @@ msgstr ""
 msgid "Now in %(phase)s. All saved."
 msgstr "Neue Phase: %(phase)s. Alles gespeichert."
 
-#: interfaces/web/projects.py:61
+#: interfaces/web/projects.py:63
 msgid "Project saved."
 msgstr "Projekt gespeichert."
 
@@ -955,15 +955,15 @@ msgstr ""
 "auf den Teams-Kanal dieses Arbeitsbereichs. Es wird keine Bestätigungs-E-"
 "Mail versendet."
 
-#: interfaces/web/tasks.py:55
+#: interfaces/web/tasks.py:62
 msgid "Task saved."
 msgstr "Aufgabe gespeichert."
 
-#: interfaces/web/tasks.py:64
+#: interfaces/web/tasks.py:71
 msgid "Edit task"
 msgstr "Aufgabe bearbeiten"
 
-#: interfaces/web/tasks.py:64
+#: interfaces/web/tasks.py:71
 msgid "Save task"
 msgstr "Aufgabe speichern"
 
@@ -1656,11 +1656,11 @@ msgstr "Verknüpft"
 
 #: templates/components/screens/gantt/milestone-popover.html:40
 msgid ""
-"These tasks end on this date. A connected milestone automatically follows "
-"the task's end date."
+"Connecting moves the milestone to the task's end date, and it follows that "
+"date from then on."
 msgstr ""
-"Diese Aufgaben enden an diesem Datum. Ein verknüpfter Meilenstein folgt "
-"automatisch dem Enddatum der Aufgabe."
+"Beim Verknüpfen springt der Meilenstein auf das Enddatum der Aufgabe und "
+"folgt diesem Datum von da an."
 
 #: templates/components/screens/gantt/milestone-popover.html:47
 msgid "Require a reason when moving this milestone"
@@ -3149,6 +3149,13 @@ msgid ""
 msgstr ""
 "Deine E-Mail-Adresse wird in diesem Browser für weitere Abonnements dieser "
 "Roadmap gespeichert."
+
+#~ msgid ""
+#~ "These tasks end on this date. A connected milestone automatically follows "
+#~ "the task's end date."
+#~ msgstr ""
+#~ "Diese Aufgaben enden an diesem Datum. Ein verknüpfter Meilenstein folgt "
+#~ "automatisch dem Enddatum der Aufgabe."
 
 #~ msgid "Filter by phase"
 #~ msgstr "Nach Phase filtern"

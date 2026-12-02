@@ -27,7 +27,7 @@
         <input type="hidden" name="task_id" value="{{ m.task_id|default:'' }}">
         <div class="deps-list">
           {% for task in task_options %}
-            <div class="dep-row" data-task-id="{{ task.id }}">
+            <div class="dep-row" data-task-id="{{ task.id }}" data-end="{{ task.end|date:'Y-m-d' }}">
               <span class="dep-name">{{ task.title }}</span>
               <button type="button" class="btn btn-xs {% if m.task_id == task.id %}btn-neutral{% else %}btn-outline{% endif %}"
                       aria-pressed="{% if m.task_id == task.id %}true{% else %}false{% endif %}"
@@ -37,7 +37,7 @@
             </div>
           {% endfor %}
         </div>
-        <p class="text-xs opacity-70">{% trans "These tasks end on this date. A connected milestone automatically follows the task's end date." %}</p>
+        <p class="text-xs opacity-70">{% trans "Connecting moves the milestone to the task's end date, and it follows that date from then on." %}</p>
       </fieldset>
     {% endif %}
     {% if is_pm %}

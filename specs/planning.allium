@@ -228,14 +228,16 @@ config {
 -- hold for the chart, detail pages and any other interface:
 --   - Workspace PMs: reorder, transfer and delete projects; set a milestone's
 --     require_move_reason flag.
---   - Project leads (Project.led_by): change the project, create tasks, and
---     create, edit, move, re-project, link or delete milestones.
+--   - Project leads (Project.led_by): change the project.
 --   - Task editors (Task.editable_by): change, move, resize, delete and link
 --     their tasks. Moving a task into another project also needs lead rights
 --     on that project. Multi-task moves and dependency changes need editor
---     rights on every task involved.
+--     rights on every task involved. Moving a task-linked milestone resizes
+--     its task, so it needs editor rights on that task.
 --   - Any member: create a project, delete a project they created while it is
---     still empty, claim an unowned project, add journal entries and replies.
+--     still empty, claim an unowned project, create tasks in any project,
+--     create, edit, move, re-project, link, unlink or delete milestones in any
+--     project, add journal entries and replies.
 -- The auto-cascade then moves downstream tasks whoever may edit them.
 
 -- ===== Projects ===========================================
@@ -437,7 +439,7 @@ rule DeleteProject {
 -- A new task has no dependencies and no milestone, so it never cascades.
 rule CreateTask {
     when: CreateTask(project, title, start, end, actor)
-    requires: project.led_by(actor)
+    requires: project.workspace.has_member(actor)
     ensures:
         let task = Task.created(
             project: project,
@@ -654,7 +656,7 @@ rule SyncLinkedMilestones {
 
 rule CreateMilestone {
     when: CreateMilestone(project, title, date, actor)
-    requires: project.led_by(actor)
+    requires: project.workspace.has_member(actor)
     ensures:
         let milestone = Milestone.created(
             project: project,
@@ -676,7 +678,7 @@ rule CreateMilestone {
 
 rule EditMilestoneDetails {
     when: EditMilestoneDetails(milestone, title?, description?, actor)
-    requires: milestone.project.led_by(actor)
+    requires: milestone.project.workspace.has_member(actor)
     let previous_title = milestone.title
     let previous_description = milestone.description
     ensures:
@@ -691,7 +693,7 @@ rule EditMilestoneDetails {
 -- Reasons are recorded with the move, truncated to max_move_reason_length.
 rule MoveFreeMilestone {
     when: MoveMilestone(milestone, new_date, reason?, actor)
-    requires: milestone.project.led_by(actor)
+    requires: milestone.project.workspace.has_member(actor)
     requires: milestone.task = null
     requires: not milestone.require_move_reason or length(trimmed(reason ?? "")) >= config.min_move_reason_length
     let previous_date = milestone.date
@@ -706,7 +708,7 @@ rule MoveFreeMilestone {
 -- and cascades; the milestone lands on the task's new end.
 rule MoveLinkedMilestone {
     when: MoveMilestone(milestone, new_date, reason?, actor)
-    requires: milestone.project.led_by(actor)
+    requires: milestone.task.editable_by(actor)
     requires: milestone.task != null
     requires: not milestone.require_move_reason or length(trimmed(reason ?? "")) >= config.min_move_reason_length
     let task = milestone.task
@@ -727,7 +729,7 @@ rule MoveLinkedMilestone {
 rule ChangeMilestoneProject {
     when: ChangeMilestoneProject(milestone, project, actor)
     -- The actor must lead both the milestone's current and its new project.
-    requires: milestone.project.led_by(actor) and project.led_by(actor)
+    requires: milestone.project.workspace.has_member(actor)
     requires: milestone.task = null
     requires: project.workspace = milestone.project.workspace
     let previous_project = milestone.project
@@ -744,7 +746,7 @@ rule ChangeMilestoneProject {
 -- jumps to the task's end date, with a reason if it requires one.
 rule LinkMilestoneToTask {
     when: LinkMilestoneToTask(milestone, task, reason?, actor)
-    requires: milestone.project.led_by(actor)
+    requires: milestone.project.workspace.has_member(actor)
     requires: task.project = milestone.project
     requires: not exists task.milestone
     requires: not milestone.require_move_reason or milestone.date = task.end or length(trimmed(reason ?? "")) >= config.min_move_reason_length
@@ -757,7 +759,7 @@ rule LinkMilestoneToTask {
 -- Unlinking keeps the milestone's current date and project.
 rule UnlinkMilestoneFromTask {
     when: UnlinkMilestoneFromTask(milestone, actor)
-    requires: milestone.project.led_by(actor)
+    requires: milestone.project.workspace.has_member(actor)
     requires: milestone.task != null
     ensures: milestone.task = null
     ensures: MilestoneSettingsChanged(milestone: milestone, actor: actor)
@@ -787,7 +789,7 @@ rule PublishPlaceholderMilestone {
 
 rule DeleteMilestone {
     when: DeleteMilestone(milestone, actor)
-    requires: milestone.project.led_by(actor)
+    requires: milestone.project.workspace.has_member(actor)
     let project = milestone.project
     let title = milestone.title
     let announce = not milestone.is_placeholder
@@ -978,8 +980,8 @@ surface PlanningChart {
             MoveProject(project, direction, member) when space.has_pm(member)
             ClaimProjectResponsibility(project, person, member)
                 when project.responsible_people.count = 0
-            CreateTask(project, title, start, end, member) when project.led_by(member)
-            CreateMilestone(project, title, date, member) when project.led_by(member)
+            CreateTask(project, title, start, end, member)
+            CreateMilestone(project, title, date, member)
             AddJournalEntry(project, kind, body, member)
             for task in project.tasks:
                 UpdateTask(task, title, description, start, end, target_project, assignees, reason, member) when task.editable_by(member)
@@ -993,12 +995,13 @@ surface PlanningChart {
                     RemoveDependency(dependency, member)
                         when dependency.predecessor.editable_by(member) and dependency.successor.editable_by(member)
             for milestone in project.milestones:
-                EditMilestoneDetails(milestone, title, description, member) when project.led_by(member)
-                MoveMilestone(milestone, new_date, reason, member) when project.led_by(member)
-                ChangeMilestoneProject(milestone, target_project, member) when project.led_by(member)
-                LinkMilestoneToTask(milestone, task, reason, member) when project.led_by(member)
-                UnlinkMilestoneFromTask(milestone, member) when project.led_by(member)
-                DeleteMilestone(milestone, member) when project.led_by(member)
+                EditMilestoneDetails(milestone, title, description, member)
+                MoveMilestone(milestone, new_date, reason, member)
+                    when milestone.task = null or milestone.task.editable_by(member)
+                ChangeMilestoneProject(milestone, target_project, member)
+                LinkMilestoneToTask(milestone, task, reason, member)
+                UnlinkMilestoneFromTask(milestone, member)
+                DeleteMilestone(milestone, member)
             for entry in project.top_level_entries:
                 ReplyToJournalEntry(entry, body, member)
 
@@ -1028,7 +1031,8 @@ surface MilestoneMoveReasonPrompt {
     provides:
         for milestone in milestones:
             MoveMilestone(milestone, new_date, reason, member)
-                when milestone.project.led_by(member) and (milestone.require_move_reason or space.prompt_milestone_move_reason)
+                when (milestone.task = null or milestone.task.editable_by(member))
+                    and (milestone.require_move_reason or space.prompt_milestone_move_reason)
 
     @guarantee RequiredReasonAlwaysRequested
         -- When the milestone requires a reason, the dialog is shown and cannot be

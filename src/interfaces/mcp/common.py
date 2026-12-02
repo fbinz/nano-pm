@@ -14,7 +14,7 @@ from data.models import (
     Task,
     WorkspaceRole,
 )
-from permissions import can_manage_project, can_manage_task, is_pm
+from permissions import can_delete_project, can_manage_project, can_manage_task, is_pm
 from readers.mcp import fingerprint
 
 
@@ -94,6 +94,11 @@ def manage_project(request, project):
     request.mcp_guards.append(("project", project.pk))
 
 
+def delete_project_allowed(request, project):
+    require(can_delete_project(request, project))
+    request.mcp_guards.append(("project_delete", project.pk))
+
+
 def manage_task(request, task):
     require(can_manage_task(request, task))
     request.mcp_guards.append(("task", task.pk))
@@ -105,6 +110,13 @@ def replay_guards(request, guards):
             membership = memberships(request).filter(workspace_id=pk).first()
             require(membership is not None, "not_found", "Workspace not found.")
             require(membership.role == WorkspaceRole.PM)
+            continue
+        if kind == "project_delete":
+            # Replaying a completed deletion returns its receipt; a project
+            # that still exists is checked again.
+            project = Project.objects.filter(pk=pk, workspace=request.workspace).first()
+            if project is not None:
+                delete_project_allowed(request, project)
             continue
         model = Project if kind == "project" else Task
         qs = model.objects.filter(

@@ -7163,7 +7163,8 @@ finished = Project.objects.create(workspace=workspace, name='Existing completion
 apps.get_model('data', 'Idea').objects.create(workspace=workspace, title='Leave this alone', body='Historical notes', status='parked')
 executor = MigrationExecutor(connection)
 executor.migrate([('data', '0036_project_workspace')])
-from data.models import Project, Idea
+apps = executor.loader.project_state([('data', '0036_project_workspace')]).apps
+Project, Idea = apps.get_model('data', 'Project'), apps.get_model('data', 'Idea')
 print(json.dumps({'phases': list(Project.objects.order_by('id').values_list('phase', flat=True)), 'ideas': list(Idea.objects.values('title', 'body', 'status')), 'new_phase': Project.objects.create(workspace_id=workspace.pk, name='New possibility').phase}))
 `], { cwd: path.resolve(__dirname, '../..'), env: djangoEnv({ DJANGO_DB_PATH: path.join(dir, 'migration.e2e.sqlite3') }) });
       const result = JSON.parse(stdout.trim().split('\n').at(-1));
@@ -9757,7 +9758,8 @@ print('ready')
     await page.waitForURL('/');
 
     await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
-    await expect(page.locator('#project-popover button', { hasText: 'Delete project' })).toBeVisible();
+    // Responsible people manage the project, but only PMs delete it.
+    await expect(page.locator('#project-popover button', { hasText: 'Delete project' })).toHaveCount(0);
     await page.keyboard.press('Escape');
 
     // Alex is not assigned to this task, but is responsible for its project.
@@ -9766,11 +9768,6 @@ print('ready')
     await page.fill('#task-popover input[name=title]', 'Cutover managed by project lead');
     await page.click('#task-popover button[type=submit]');
     await expect(page.locator('.bar', { hasText: 'Cutover managed by project lead' })).toBeVisible();
-
-    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
-    page.once('dialog', dialog => dialog.accept());
-    await page.locator('#project-popover button', { hasText: 'Delete project' }).click();
-    await expect(page.locator('.left-cell.proj', { hasText: 'API Migration' })).toHaveCount(0);
   });
 
   test('PM can delete a project from the sidebar', async ({ appPage: page }) => {
@@ -10942,7 +10939,8 @@ test.describe('member role', () => {
     await expect(page.locator('#project-popover')).toHaveCount(0);
     await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
     await expect(page.locator('#project-responsible-pills .project-responsible-pill:visible')).toContainText('Alex Chen');
-    await expect(page.locator('#project-popover button', { hasText: 'Delete project' })).toBeVisible();
+    // Leading a project does not grant deleting it (PMs only).
+    await expect(page.locator('#project-popover button', { hasText: 'Delete project' })).toHaveCount(0);
   });
 
   test('member cannot configure milestone move explanations', async ({ page, request }) => {
@@ -11072,6 +11070,146 @@ test.describe('member role', () => {
 });
 
 
+
+// =============================================================================
+// Planning permissions (specs/planning.allium)
+// =============================================================================
+test.describe('planning permissions', () => {
+  async function seedIds() {
+    return mcp.db(`
+ws = Workspace.objects.get(name="demo's workspace")
+t = lambda title: Task.objects.get(project__workspace=ws, title=title)
+print(json.dumps({
+  'research': t('User research interviews').pk, 'tutorial': t('Tutorial flow v2').pk,
+  'spike': t('Spike on auth changes').pk, 'audit': t('Audit IAM policies').pk,
+  'onboarding': Project.objects.get(workspace=ws, name='Onboarding revamp').pk,
+  'api': Project.objects.get(workspace=ws, name='API Migration').pk,
+  'infra': Project.objects.get(workspace=ws, name='Infra hardening').pk,
+  'soft': Milestone.objects.get(project__workspace=ws, title='Soft launch').pk,
+}))`);
+  }
+
+  test('members cannot change tasks or dependencies they may not edit', async ({ appPage: page }) => {
+    const ids = await seedIds();
+    const before = await mcp.db(`
+t = Task.objects.get(pk=${ids.research}); m = Milestone.objects.get(pk=${ids.soft})
+print(json.dumps([t.title, str(t.start), str(t.end), t.project_id, m.title, str(m.date), Task.objects.count(), Milestone.objects.count(), Dependency.objects.count()]))`);
+    await signInAs(page, 'member1');
+    const day = '2031-01-01';
+    expect(await postForm(page, `/tasks/${ids.research}/update/`, { title: 'Hacked' })).toBe(403);
+    expect(await postForm(page, `/tasks/${ids.research}/delete/`, {})).toBe(403);
+    // "Soft launch" follows a task member1 may not edit, so moving it is refused.
+    expect(await postForm(page, `/milestones/${ids.soft}/update/`, { date: day, reason: 'Because I can' })).toBe(403);
+    // Gesture endpoints re-render the unchanged chart instead of failing.
+    await postForm(page, `/tasks/${ids.research}/move/`, { start: day });
+    await postForm(page, `/tasks/${ids.research}/resize/start/`, { start: '2020-01-01' });
+    await postForm(page, `/tasks/${ids.research}/resize/end/`, { end: '2035-01-01' });
+    await postForm(page, '/tasks/move-many/', { task_ids: String(ids.research), delta_days: '5' });
+    await postForm(page, `/milestones/${ids.soft}/move/`, { date: day, reason: 'Because I can' });
+    await postForm(page, '/dependencies/', { predecessor: ids.research, successor: ids.audit });
+    await postForm(page, `/dependencies/${ids.research}/${ids.tutorial}/delete/`, {});
+    const after = await mcp.db(`
+t = Task.objects.get(pk=${ids.research}); m = Milestone.objects.get(pk=${ids.soft})
+print(json.dumps([t.title, str(t.start), str(t.end), t.project_id, m.title, str(m.date), Task.objects.count(), Milestone.objects.count(), Dependency.objects.count()]))`);
+    expect(after).toEqual(before);
+  });
+
+  test('any member may add tasks and manage milestones in any project', async ({ appPage: page }) => {
+    const ids = await seedIds();
+    await signInAs(page, 'member1');
+    const day = '2031-01-01';
+    expect(await postForm(page, '/tasks/create/', { project_id: ids.onboarding, start: day, end: '2031-01-05' })).toBe(200);
+    expect(await postForm(page, `/projects/${ids.onboarding}/milestones/`, { date: day })).toBe(200);
+    expect(await postForm(page, `/milestones/${ids.soft}/update/`, { title: 'Soft launch, renamed' })).toBe(200);
+    const state = await mcp.db(`print(json.dumps([Task.objects.filter(project_id=${ids.onboarding}).count(), Milestone.objects.filter(project_id=${ids.onboarding}).count(), Milestone.objects.get(pk=${ids.soft}).title]))`);
+    expect(state).toEqual([4, 2, 'Soft launch, renamed']);
+    const member = await mcp.setup(page, { user: 'member1', caps: ['core.read', 'core.write'] });
+    const task = (await member.mutate('create_task', { project_id: ids.onboarding, title: 'Agent task', start: day, end: '2031-01-03' })).item;
+    const milestone = (await member.mutate('create_milestone', { project_id: ids.onboarding, title: 'Agent checkpoint', date: day })).item;
+    await member.mutate('delete_milestone', { id: milestone.id, if_match: milestone.revision });
+    expect(task.project_id).toBe(ids.onboarding);
+  });
+
+  test('moving a task into another project requires leading that project', async ({ appPage: page }) => {
+    const ids = await seedIds();
+    await signInAs(page, 'member1');
+    // member1 (Alex) is assigned to the spike, so may edit it, but leads no project.
+    expect(await postForm(page, `/tasks/${ids.spike}/update/`, { project_id: ids.infra })).toBe(403);
+    expect(await mcp.db(`print(json.dumps(Task.objects.get(pk=${ids.spike}).project_id))`)).toBe(ids.api);
+    expect(await postForm(page, `/tasks/${ids.spike}/update/`, { title: 'Spike, renamed', project_id: ids.api })).toBe(200);
+    const member = await mcp.setup(page, { user: 'member1', caps: ['core.read', 'core.write'] });
+    const task = (await member.call('get_task', { ...member.scope, id: ids.spike })).item;
+    expect(JSON.stringify(await member.raw('update_task', { ...member.scope, operation_id: mcp.randomUUID(), id: ids.spike, if_match: task.revision, project_id: ids.infra }))).toContain('forbidden');
+
+    await mcp.db(`Project.objects.get(pk=${ids.infra}).responsible_people.add(Person.objects.get(name='Alex Chen'))\nprint('null')`);
+    expect(await postForm(page, `/tasks/${ids.spike}/update/`, { project_id: ids.infra })).toBe(200);
+    expect(await mcp.db(`print(json.dumps(Task.objects.get(pk=${ids.spike}).project_id))`)).toBe(ids.infra);
+  });
+
+  test('members delete only empty projects they created; PMs delete any', async ({ appPage: page }) => {
+    const ids = await seedIds();
+    await mcp.db(`Project.objects.get(pk=${ids.api}).responsible_people.add(Person.objects.get(name='Alex Chen'))\nprint('null')`);
+    await signInAs(page, 'member1');
+
+    // Leading a project no longer grants deleting it.
+    await page.locator('.left-cell.proj', { hasText: 'API Migration' }).click();
+    await expect(page.locator('#project-popover')).toBeVisible();
+    await expect(page.locator('#project-popover button', { hasText: 'Delete project' })).toHaveCount(0);
+    expect(await postForm(page, `/projects/${ids.api}/delete/`, {})).toBe(403);
+
+    // A member's own empty project can be deleted from its popover.
+    await page.keyboard.press('Escape');
+    await page.locator('.add-project-row').last().click();
+    const created = page.locator('.left-cell.proj', { hasText: 'New project' });
+    await expect(created).toHaveCount(1);
+    const ownId = await created.getAttribute('data-project-id');
+    expect(await mcp.db(`print(json.dumps(Project.objects.get(pk=${ownId}).created_by.username))`)).toBe('member1');
+    await created.click();
+    page.once('dialog', dialog => dialog.accept());
+    await page.locator('#project-popover button', { hasText: 'Delete project' }).click();
+    await expect(page.locator('.left-cell.proj', { hasText: 'New project' })).toHaveCount(0);
+
+    // Once it holds work, it is no longer theirs to delete.
+    await page.locator('.add-project-row').last().click();
+    const second = page.locator('.left-cell.proj', { hasText: 'New project' });
+    const secondId = await second.getAttribute('data-project-id');
+    await mcp.db(`Task.objects.create(project_id=${secondId}, title='Real work', start=timezone.localdate(), end=timezone.localdate()+timedelta(days=2))\nprint('null')`);
+    expect(await postForm(page, `/projects/${secondId}/delete/`, {})).toBe(403);
+    expect(await mcp.db(`print(json.dumps(Project.objects.filter(pk=${secondId}).exists()))`)).toBe(true);
+
+    // MCP follows the same rules, and members may create projects there too.
+    const member = await mcp.setup(page, { user: 'member1', caps: ['core.read', 'core.write'] });
+    const mine = (await member.mutate('create_project', { name: 'Agent scratch' })).item;
+    await member.mutate('delete_project', { id: mine.id, if_match: mine.revision });
+    const api = (await member.call('get_project', { ...member.scope, id: ids.api })).item;
+    expect(JSON.stringify(await member.raw('delete_project', { ...member.scope, operation_id: mcp.randomUUID(), id: ids.api, if_match: api.revision }))).toContain('forbidden');
+  });
+
+  test('connecting a task from the milestone side moves the milestone to the task end', async ({ appPage: page }) => {
+    const ids = await seedIds();
+    const setup = await mcp.db(`
+t = Task.objects.get(title='Migrate /users endpoints')
+m = Milestone.objects.create(project=t.project, title='Free checkpoint', date=t.end - timedelta(days=3), require_move_reason=True)
+print(json.dumps({'milestone': m.pk, 'task': t.pk, 'end': str(t.end)}))`);
+    await page.reload();
+    const milestone = page.locator(`#ms-${setup.milestone}`);
+    await milestone.scrollIntoViewIfNeeded();
+    const box = await milestone.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    const editor = page.locator('#milestone-popover');
+    await expect(editor).toBeVisible();
+    await editor.locator(`#milestone-task-proposals [data-task-id="${setup.task}"]`).getByRole('button', { name: 'Connect' }).click();
+
+    // The milestone requires a reason, and connecting moves it.
+    const dialog = page.locator('#milestone-move-dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.locator('textarea[name=reason]').fill('Tied to the users migration');
+    await dialog.locator('#milestone-move-submit').click();
+    await expect(milestone).toHaveAttribute('data-task-id', String(setup.task));
+    await expect(milestone).toHaveAttribute('data-date', setup.end);
+    expect(await mcp.db(`print(json.dumps(ActivityEvent.objects.filter(action='milestone.moved', entity_id=${setup.milestone}).values_list('metadata__reason', flat=True).first()))`)).toBe('Tied to the users migration');
+  });
+});
 
 // =============================================================================
 // App sidebar

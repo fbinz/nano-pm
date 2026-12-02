@@ -4,7 +4,6 @@ from datetime import date
 from functools import wraps
 from inspect import iscoroutinefunction
 
-from asgiref.sync import sync_to_async
 from django.http import HttpRequest, HttpResponse
 
 from datastar_py.django import ServerSentEventGenerator as SSE, read_signals
@@ -16,10 +15,10 @@ from permissions import (
     request_person as request_person,
     is_assigned as is_assigned,
     is_project_responsible as is_project_responsible,
-    can_manage_project,
+    can_manage_project as can_manage_project,
     can_manage_task as can_manage_task,
 )
-from readers import get_chart_state, get_project
+from readers import get_chart_state
 from readers.chart_view import (
     build_chart_vm,
     build_resource_vm,
@@ -188,34 +187,6 @@ def workspace_context(request: HttpRequest) -> dict:
         "workspaces": [m.workspace for m in workspaces],
         "has_multiple_workspaces": len(workspaces) > 1,
     }
-
-
-def project_manager_required(view_func):
-    """Allow workspace PMs and a project's explicitly responsible people."""
-    def access_status(request: HttpRequest, project_id: int) -> int:
-        project = get_project(request.workspace, project_id)
-        if project is None:
-            return 404
-        return 200 if can_manage_project(request, project) else 403
-
-    if iscoroutinefunction(view_func):
-        @wraps(view_func)
-        async def async_wrapper(request: HttpRequest, project_id: int, *args, **kwargs):
-            status = await sync_to_async(access_status, thread_sensitive=True)(request, project_id)
-            if status != 200:
-                return HttpResponse(status=status)
-            return await view_func(request, project_id, *args, **kwargs)
-
-        return async_wrapper
-
-    @wraps(view_func)
-    def wrapper(request: HttpRequest, project_id: int, *args, **kwargs):
-        status = access_status(request, project_id)
-        if status != 200:
-            return HttpResponse(status=status)
-        return view_func(request, project_id, *args, **kwargs)
-
-    return wrapper
 
 
 def patch_chart(request: HttpRequest, active_zoom: str | None = None):

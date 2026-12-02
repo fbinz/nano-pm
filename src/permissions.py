@@ -28,6 +28,33 @@ def can_manage_project(request, project):
     return is_pm(request) or is_project_responsible(request, project)
 
 
+def led_projects(request, workspace):
+    """Projects the user leads: every project for a PM, else their responsible ones."""
+    from data.models import Project
+
+    projects = Project.objects.filter(workspace=workspace)
+    if is_pm(request):
+        return projects
+    return projects.filter(responsible_people__user=request.user).distinct()
+
+
+def project_is_empty(project):
+    return not (
+        project.tasks.exists() or project.milestones.exists() or project.journal.exists()
+    )
+
+
+def can_delete_project(request, project):
+    """PMs delete any project; anyone else only an empty project they created."""
+    if is_pm(request):
+        return True
+    return (
+        project.created_by_id is not None
+        and project.created_by_id == request.user.id
+        and project_is_empty(project)
+    )
+
+
 def can_manage_task(request, task):
     return (
         can_manage_project(request, task.project)

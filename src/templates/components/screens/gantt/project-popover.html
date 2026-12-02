@@ -1,6 +1,6 @@
 {% load i18n %}
 {# Project editor — rendered into the right drawer (#drawer-slot). #}
-<c-vars project people colors destination_workspaces can_manage="False" current_person="" can_assign_self="False" gitlab_reopen_conflict="False" />
+<c-vars project people colors destination_workspaces can_manage="False" can_delete="False" current_person="" can_assign_self="False" gitlab_reopen_conflict="False" />
 <div id="drawer-slot">
   <form
     id="project-popover"
@@ -126,7 +126,7 @@
       </div>
     {% endif %}
     <div class="actions">
-      {% if can_manage %}
+      {% if can_delete %}
         <button type="button" class="btn btn-sm btn-ghost text-error danger"
                 data-on:click="confirm('{% blocktrans with name=project.name|escapejs %}Delete project &quot;{{ name }}&quot; and all its tasks?{% endblocktrans %}') && @post('/projects/{{ project.id }}/delete/', { headers: { 'X-CSRFToken': '{{ csrf_token }}' } })">{% trans "Delete project" %}</button>
       {% endif %}

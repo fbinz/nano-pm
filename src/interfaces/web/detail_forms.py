@@ -48,7 +48,7 @@ class TaskDetailForm(DetailForm):
         empty_label=_("No milestone"),
     )
 
-    def __init__(self, *args, task, workspace, **kwargs):
+    def __init__(self, *args, task, workspace, led_projects=None, **kwargs):
         self.task = task
         milestone = getattr(task, "milestone", None)
         kwargs.setdefault("auto_id", "task-edit-%s")
@@ -59,7 +59,11 @@ class TaskDetailForm(DetailForm):
             "milestone_id": milestone.id if milestone else None,
         })
         super().__init__(*args, **kwargs)
-        self.fields["project_id"].queryset = Project.objects.filter(workspace=workspace)
+        projects = Project.objects.filter(workspace=workspace)
+        if led_projects is not None:
+            # A task moves only into projects the editor leads.
+            projects = projects.filter(Q(pk=task.project_id) | Q(pk__in=led_projects))
+        self.fields["project_id"].queryset = projects
         self.fields["assignee_ids"].queryset = Person.objects.filter(workspace=workspace).order_by("name", "id")
         self.fields["milestone_id"].queryset = (
             Milestone.objects.filter(project__workspace=workspace)

@@ -12,11 +12,13 @@ from datastar_py.django import (
 from actions.manage_dependencies import add_dependency, delete_dependency
 
 from .helpers import patch_chart, request_data
+from .guards import dependency_gesture_allowed
 from .tasks import render_task_popover
 
 
 @require_http_methods(["POST"])
 @login_required
+@dependency_gesture_allowed
 @datastar_response
 def dep_add(request: HttpRequest):
     data = request_data(request)
@@ -36,6 +38,7 @@ def dep_add(request: HttpRequest):
 
 @require_http_methods(["POST"])
 @login_required
+@dependency_gesture_allowed
 @datastar_response
 def dep_delete(request: HttpRequest, predecessor_id: int, successor_id: int):
     delete_dependency(

@@ -2,7 +2,7 @@ from django.db import models
 
 
 class Dependency(models.Model):
-    """Finish-to-start dependency. predecessor.end + 1 must be <= successor.start."""
+    """Finish-to-start dependency. Ends are exclusive: predecessor.end <= successor.start."""
 
     predecessor = models.ForeignKey(
         "data.Task",
