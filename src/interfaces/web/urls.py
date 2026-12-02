@@ -47,6 +47,8 @@ urlpatterns = [
     path("projects/<int:project_id>/gitlab/toggle/", gitlab.toggle_overlay, name="gitlab_toggle_overlay"),
     path("gitlab/issues/<int:issue_id>/move/", gitlab.issue_transfer, name="gitlab_issue_transfer"),
     path("workspaces/settings/", workspace_settings, name="workspace_settings"),
+    path("workspaces/settings/people/", workspace_settings,
+         {"section": "people"}, name="workspace_settings_people"),
     path("workspaces/settings/workload/", workspace_settings,
          {"section": "workload"}, name="workspace_settings_workload"),
     path("workspaces/settings/integrations/", workspace_settings,

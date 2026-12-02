@@ -3,7 +3,7 @@
 from django.contrib.auth.decorators import login_required
 from django.db.models import OuterRef, Subquery
 from django.http import HttpRequest
-from django.shortcuts import render
+from django.shortcuts import redirect
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_http_methods
 
@@ -21,7 +21,7 @@ from actions.manage_people import (
 from actions.manage_teams import create_team, update_team, delete_team, set_person_teams
 from data.models import Membership, Person, Team
 
-from .helpers import is_pm, patch_chart, pm_required, workspace_context
+from .helpers import is_pm, patch_chart, pm_required
 
 
 def _people_queryset(request: HttpRequest):
@@ -55,15 +55,14 @@ def patch_add_team_input_clear():
     )
 
 
+def people_settings_context(request: HttpRequest):
+    return {"people": _people_queryset(request), "teams": _teams_queryset(request)}
+
+
 @login_required
+@pm_required
 def people_page(request: HttpRequest):
-    return render(request, "components/screens/people/index.html", {
-        "people": _people_queryset(request),
-        "teams": _teams_queryset(request),
-        "user": request.user,
-        "is_pm": is_pm(request),
-        **workspace_context(request),
-    })
+    return redirect("workspace_settings_people")
 
 
 def patch_people_content(request):

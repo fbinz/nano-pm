@@ -14,6 +14,7 @@ from .public_subscriptions import render_public_roadmap
 from .helpers import is_pm, pm_required, workspace_context
 from .workload import settings_context
 from .gitlab import settings_context as gitlab_settings_context
+from .people import people_settings_context
 
 
 @login_required
@@ -34,6 +35,7 @@ def workspace_settings(request: HttpRequest, section: str = "general"):
 def render_workspace_settings(request, section, *, status=200, **extra):
     sections = [
         {"key": "general", "label": _("General"), "url": "workspace_settings"},
+        {"key": "people", "label": _("People"), "url": "workspace_settings_people"},
         {"key": "workload", "label": _("Workload"), "url": "workspace_settings_workload"},
         {"key": "integrations", "label": _("Integrations"), "url": "workspace_settings_integrations"},
         {"key": "teams", "label": _("Teams notifications"), "url": "workspace_settings_teams"},
@@ -51,6 +53,8 @@ def render_workspace_settings(request, section, *, status=200, **extra):
         context.update(settings_context(request.workspace))
     elif section == "integrations":
         context.update(gitlab_settings_context(request.workspace))
+    elif section == "people":
+        context.update(people_settings_context(request))
     return render(
         request,
         "components/screens/workspaces/settings.html",

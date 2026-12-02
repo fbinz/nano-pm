@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nano-pm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-01 22:35+0100\n"
+"POT-Creation-Date: 2026-12-01 22:46+0100\n"
 "PO-Revision-Date: 2026-05-30 13:00+0200\n"
 "Last-Translator: nano-pm\n"
 "Language-Team: German\n"
@@ -1027,24 +1027,29 @@ msgstr "Schätzung gespeichert."
 msgid "We’ll remind you next week."
 msgstr "Wir erinnern dich nächste Woche."
 
-#: interfaces/web/workspaces.py:36
+#: interfaces/web/workspaces.py:37
 msgid "General"
 msgstr "Allgemein"
 
-#: interfaces/web/workspaces.py:37
+#: interfaces/web/workspaces.py:38
+#: templates/components/screens/people/people-content.html:18
+msgid "People"
+msgstr "Personen"
+
+#: interfaces/web/workspaces.py:39
 #: templates/components/screens/people/people-list.html:89
 msgid "Workload"
 msgstr "Arbeitsverteilung"
 
-#: interfaces/web/workspaces.py:38
+#: interfaces/web/workspaces.py:40
 msgid "Integrations"
 msgstr "Integrationen"
 
-#: interfaces/web/workspaces.py:39
+#: interfaces/web/workspaces.py:41
 msgid "Teams notifications"
 msgstr "Teams-Benachrichtigungen"
 
-#: interfaces/web/workspaces.py:40
+#: interfaces/web/workspaces.py:42
 #: templates/components/screens/workspaces/settings-sharing.html:10
 msgid "Roadmap"
 msgstr "Roadmap"
@@ -1299,7 +1304,7 @@ msgid "Assistant connections"
 msgstr "Assistenten-Verbindungen"
 
 #: templates/accounts/mcp-connections.html:5
-#: templates/components/layouts/app-shell.html:85
+#: templates/components/layouts/app-shell.html:82
 #: templates/components/screens/profile/index.html:5
 #: templates/components/screens/profile/password.html:4
 #: templates/components/screens/workload/index.html:4
@@ -1335,7 +1340,7 @@ msgstr "Keine Assistenten-Verbindungen."
 
 #: templates/components/detail-editor.html:43
 #: templates/components/detail-editor.html:46
-#: templates/components/layouts/app-shell.html:107
+#: templates/components/layouts/app-shell.html:104
 #: templates/components/screens/gantt/milestone-popover.html:67
 #: templates/components/screens/gantt/project-popover.html:123
 #: templates/components/screens/gantt/task-popover.html:120
@@ -1366,7 +1371,7 @@ msgid "Workspaces"
 msgstr "Arbeitsbereiche"
 
 #: templates/components/layouts/app-shell.html:37
-#: templates/components/layouts/app-shell.html:101
+#: templates/components/layouts/app-shell.html:98
 msgid "Create new workspace"
 msgstr "Neuen Arbeitsbereich erstellen"
 
@@ -1380,102 +1385,96 @@ msgstr "Projekte"
 msgid "Resources"
 msgstr "Ressourcen"
 
-#: templates/components/layouts/app-shell.html:50
-#: templates/components/screens/people/index.html:8
-#: templates/components/screens/people/people-content.html:18
-msgid "People"
-msgstr "Personen"
-
-#: templates/components/layouts/app-shell.html:56
+#: templates/components/layouts/app-shell.html:53
 #: templates/components/screens/activity/index.html:9
 msgid "Activity"
 msgstr "Aktivität"
 
-#: templates/components/layouts/app-shell.html:59
+#: templates/components/layouts/app-shell.html:56
 msgid "My Profile"
 msgstr "Mein Profil"
 
+#: templates/components/layouts/app-shell.html:64
+#: templates/components/layouts/app-shell.html:66
 #: templates/components/layouts/app-shell.html:67
-#: templates/components/layouts/app-shell.html:69
-#: templates/components/layouts/app-shell.html:70
 msgid "Switch to dark mode"
 msgstr "In den Dunkelmodus wechseln"
 
-#: templates/components/layouts/app-shell.html:68
+#: templates/components/layouts/app-shell.html:65
 msgid "Switch to light mode"
 msgstr "In den Hellmodus wechseln"
 
-#: templates/components/layouts/app-shell.html:73
+#: templates/components/layouts/app-shell.html:70
 msgid "Theme"
 msgstr "Design"
 
-#: templates/components/layouts/app-shell.html:88
+#: templates/components/layouts/app-shell.html:85
 msgid "Sign out"
 msgstr "Abmelden"
 
-#: templates/components/layouts/app-shell.html:104
+#: templates/components/layouts/app-shell.html:101
 #: templates/components/screens/workspaces/settings-general.html:5
 msgid "Workspace name"
 msgstr "Arbeitsbereichsname"
 
-#: templates/components/layouts/app-shell.html:108
+#: templates/components/layouts/app-shell.html:105
 msgid "Create"
 msgstr "Erstellen"
 
-#: templates/components/layouts/app-shell.html:119
+#: templates/components/layouts/app-shell.html:116
 #: templates/components/screens/workload/checkin.html:7
 #: templates/public/roadmap.html:181
 msgid "Close"
 msgstr "Schließen"
 
-#: templates/components/layouts/app-shell.html:137
+#: templates/components/layouts/app-shell.html:134
 msgid "Why is this milestone moving?"
 msgstr "Warum wird dieser Meilenstein verschoben?"
 
-#: templates/components/layouts/app-shell.html:148
+#: templates/components/layouts/app-shell.html:145
 #: templates/components/screens/activity/index.html:36
 #: templates/components/screens/activity/index.html:49
 #: templates/components/screens/gantt/milestone-history.html:15
 msgid "Reason"
 msgstr "Begründung"
 
-#: templates/components/layouts/app-shell.html:148
+#: templates/components/layouts/app-shell.html:145
 msgid "(optional)"
 msgstr "(optional)"
 
-#: templates/components/layouts/app-shell.html:154
+#: templates/components/layouts/app-shell.html:151
 msgid "Briefly explain what changed…"
 msgstr "Kurz erklären, was sich geändert hat…"
 
-#: templates/components/layouts/app-shell.html:158
+#: templates/components/layouts/app-shell.html:155
 msgid "Common reasons"
 msgstr "Häufige Gründe"
 
-#: templates/components/layouts/app-shell.html:159
+#: templates/components/layouts/app-shell.html:156
 msgid "Dependency delayed"
 msgstr "Abhängigkeit verzögert"
 
-#: templates/components/layouts/app-shell.html:160
+#: templates/components/layouts/app-shell.html:157
 msgid "Scope changed"
 msgstr "Umfang geändert"
 
-#: templates/components/layouts/app-shell.html:161
+#: templates/components/layouts/app-shell.html:158
 msgid "Resource availability"
 msgstr "Ressourcenverfügbarkeit"
 
-#: templates/components/layouts/app-shell.html:162
+#: templates/components/layouts/app-shell.html:159
 msgid "External commitment"
 msgstr "Externe Verpflichtung"
 
-#: templates/components/layouts/app-shell.html:163
+#: templates/components/layouts/app-shell.html:160
 msgid "Waiting for feedback"
 msgstr "Rückmeldung ausstehend"
 
-#: templates/components/layouts/app-shell.html:167
+#: templates/components/layouts/app-shell.html:164
 msgid "Keep original date"
 msgstr "Ursprüngliches Datum behalten"
 
-#: templates/components/layouts/app-shell.html:168
+#: templates/components/layouts/app-shell.html:165
 msgid "Move milestone"
 msgstr "Meilenstein verschieben"
 
@@ -2112,10 +2111,6 @@ msgstr "GitLab-Issue-Übersicht"
 #, python-format
 msgid "All issues (%(count)s)"
 msgstr "Alle Issues (%(count)s)"
-
-#: templates/components/screens/people/index.html:9
-msgid "Team members you can assign to tasks."
-msgstr "Teammitglieder, die du Aufgaben zuweisen kannst."
 
 #: templates/components/screens/people/invite-reveal.html:5
 #, python-format
@@ -3015,6 +3010,10 @@ msgstr "Einstellungsbereich"
 #: templates/components/screens/workspaces/settings.html:19
 msgid "Settings sections"
 msgstr "Einstellungsbereiche"
+
+#: templates/components/screens/workspaces/settings.html:31
+msgid "Team members you can assign to tasks."
+msgstr "Teammitglieder, die du Aufgaben zuweisen kannst."
 
 #: templates/django_mcpz/oauth/authorize.html:3
 #: templates/django_mcpz/oauth/authorize.html:5

@@ -2200,7 +2200,7 @@ test.describe('workload estimates', () => {
     await expect(dialog.locator('[data-workload-previous]')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(dialog).not.toBeVisible();
-    await page.goto('/people/');
+    await page.goto('/activity/');
     await expect(dialog).not.toBeVisible();
     await page.getByRole('button', { name: 'Workload check-in due', exact: true }).click();
     await expect(dialog).toBeVisible();
@@ -3604,7 +3604,7 @@ print(membership.user_id)
 
   test('workload guidance includes explicit project responsibility but excludes completed projects', async ({ appPage: page }) => {
     await enableWorkload(page);
-    await page.goto('/people/');
+    await page.goto('/workspaces/settings/people/');
     const alex = page.locator('.person-row', { has: page.locator('input[value="Alex Chen"]') });
     const personId = (await alex.getAttribute('id')).replace('person-row-', '');
     await alex.getByText('Workload', { exact: true }).click();
@@ -9789,9 +9789,8 @@ print('ready')
   });
 
   test('People page lists seeded team and accepts an Add', async ({ appPage: page }) => {
-    await page.locator('.drawer-side .menu a', { hasText: 'People' }).click();
-    await page.waitForURL('**/people/');
-    await expect(page.locator('#people-page')).toBeVisible();
+    await page.goto('/workspaces/settings/people/');
+    await expect(page.locator('#people-content')).toBeVisible();
     // Demo seeds Alex / Sam / Riley
     await expect(page.locator('.person-row')).toHaveCount(3);
     await page.fill('.add-person-form input[name=name]', 'Jamie Park');
@@ -9801,7 +9800,7 @@ print('ready')
 
   test('People page keeps linked member name fields usable at a narrow viewport', async ({ appPage: page }) => {
     await page.setViewportSize({ width: 768, height: 800 });
-    await page.goto('/people/');
+    await page.goto('/workspaces/settings/people/');
 
     const alexRow = page.locator('.person-row').filter({ has: page.locator('input[name=name][value="Alex Chen"]') });
     const nameBox = await alexRow.locator('input[name=name]').boundingBox();
@@ -9813,8 +9812,7 @@ print('ready')
   });
 
   test('PM can promote and demote a linked workspace member', async ({ appPage: page }) => {
-    await page.locator('.drawer-side .menu a', { hasText: 'People' }).click();
-    await page.waitForURL('**/people/');
+    await page.goto('/workspaces/settings/people/');
 
     const alexRow = page.locator('.person-row').filter({ has: page.locator('input[name=name][value="Alex Chen"]') });
     await expect(alexRow.locator('.person-role')).toHaveText('Member');
@@ -9829,8 +9827,7 @@ print('ready')
   });
 
   test('People page aligns the add-team form with editable team rows', async ({ appPage: page }) => {
-    await page.locator('.drawer-side .menu a', { hasText: 'People' }).click();
-    await page.waitForURL('**/people/');
+    await page.goto('/workspaces/settings/people/');
 
     const firstTeamInput = page.locator('#teams-list .team-row').first().locator('input[name=name]');
     const addTeamInput = page.locator('.add-team-form input[name=name]');
@@ -9855,8 +9852,7 @@ print('ready')
   });
 
   test('People page keeps add-team choices behind a plus pill popup', async ({ appPage: page }) => {
-    await page.locator('.drawer-side .menu a', { hasText: 'People' }).click();
-    await page.waitForURL('**/people/');
+    await page.goto('/workspaces/settings/people/');
 
     const alexRow = page.locator('.person-row').filter({ has: page.locator('input[name=name][value="Alex Chen"]') });
     await expect(alexRow.locator('.person-team-add-option')).toBeHidden();
@@ -9869,8 +9865,7 @@ print('ready')
   });
 
   test('People page team popup directly adds available teams only', async ({ appPage: page }) => {
-    await page.locator('.drawer-side .menu a', { hasText: 'People' }).click();
-    await page.waitForURL('**/people/');
+    await page.goto('/workspaces/settings/people/');
 
     const alexRow = page.locator('.person-row').filter({ has: page.locator('input[name=name][value="Alex Chen"]') });
     await expect(alexRow.locator('.team-badge > span')).toHaveText(['Backend', 'Infrastructure']);
@@ -9882,8 +9877,7 @@ print('ready')
   });
 
   test('People page removes a person from a team via the team pill remove button', async ({ appPage: page }) => {
-    await page.locator('.drawer-side .menu a', { hasText: 'People' }).click();
-    await page.waitForURL('**/people/');
+    await page.goto('/workspaces/settings/people/');
 
     const alexRow = page.locator('.person-row').filter({ has: page.locator('input[name=name][value="Alex Chen"]') });
     await expect(alexRow.locator('.team-badge > span')).toHaveText(['Backend', 'Infrastructure']);
@@ -9894,8 +9888,7 @@ print('ready')
   });
 
   test('People page manages teams and assigns multiple teams to a person', async ({ appPage: page }) => {
-    await page.locator('.drawer-side .menu a', { hasText: 'People' }).click();
-    await page.waitForURL('**/people/');
+    await page.goto('/workspaces/settings/people/');
 
     await expect(page.locator('#teams-list .team-row')).toHaveCount(3);
     await expect(page.locator('#teams-list input[value="Backend"]')).toHaveCount(1);
@@ -10912,13 +10905,8 @@ test.describe('member role', () => {
   test('member cannot promote a workspace member', async ({ page, request }) => {
     await reset(request);
     await loginAsMember(page);
-    await page.goto('/people/');
-
-    const alexRow = page.locator('.person-row', { hasText: 'Alex Chen' });
-    await expect(alexRow.locator('.person-role')).toHaveText('Member');
-    await expect(alexRow.getByRole('button', { name: 'Promote to manager' })).toHaveCount(0);
-
-    const personId = (await alexRow.getAttribute('id')).replace('person-row-', '');
+    await page.goto('/');
+    const personId = await mcp.db(`print(json.dumps(Person.objects.get(name='Alex Chen', workspace__name="demo's workspace").pk))`);
     const status = await page.evaluate(async (id) => {
       const token = document.cookie.split('; ').find((row) => row.startsWith('csrftoken='))?.split('=')[1] || '';
       const body = new URLSearchParams({ role: 'pm' });
@@ -11119,11 +11107,10 @@ test.describe('app sidebar', () => {
     // Brand
     await expect(sidebar.locator('.sidebar-brand')).toHaveText('nano-pm');
 
-    // Nav links — Projects, Resources, People
+    // Nav links — Projects, Resources
     const nav = sidebar.locator('.menu');
     await expect(nav.locator('a', { hasText: 'Projects' })).toBeVisible();
     await expect(nav.locator('a', { hasText: 'Resources' })).toBeVisible();
-    await expect(nav.locator('a', { hasText: 'People' })).toBeVisible();
     await expect(nav.locator('a', { hasText: 'Projects' })).toHaveCSS('font-size', '16px');
     await expect(sidebar.getByRole('button', { name: 'Switch to dark mode' })).toHaveCSS('font-size', '16px');
     await expect(sidebar.locator('#workspace-name')).toHaveCSS('font-size', '16px');
@@ -11159,11 +11146,25 @@ test.describe('app sidebar', () => {
     await expect(nav.locator('a', { hasText: 'Projects' })).toHaveClass(/menu-active/);
   });
 
-  test('sidebar nav People link opens the people page', async ({ appPage: page }) => {
-    await page.locator('.drawer-side .menu a', { hasText: 'People' }).click();
-    await page.waitForURL('**/people/');
-    await expect(page.locator('#people-page')).toBeVisible();
-    await expect(page.locator('.drawer-side .menu a', { hasText: 'People' })).toHaveClass(/menu-active/);
+  test('People lives in a workspace settings tab instead of the sidebar', async ({ appPage: page }) => {
+    await expect(page.locator('.drawer-side .menu a', { hasText: 'People' })).toHaveCount(0);
+    await page.getByRole('link', { name: 'Workspace settings', exact: true }).click();
+    const tabs = page.getByRole('navigation', { name: 'Settings sections', exact: true });
+    await tabs.getByRole('link', { name: 'People', exact: true }).click();
+    await expect(page).toHaveURL(/\/workspaces\/settings\/people\/$/);
+    await expect(tabs.getByRole('link', { name: 'People', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('#people-content .person-row')).toHaveCount(3);
+    await page.fill('.add-person-form input[name=name]', 'Jamie Park');
+    await page.click('.add-person-form button[type=submit]');
+    await expect(page.locator('#people-content .person-row')).toHaveCount(4);
+    await page.goto('/people/');
+    await expect(page).toHaveURL(/\/workspaces\/settings\/people\/$/);
+  });
+
+  test('members cannot open the People settings tab', async ({ appPage: page }) => {
+    await signInAs(page, 'member1');
+    expect((await page.goto('/workspaces/settings/people/')).status()).toBe(403);
+    expect((await page.goto('/people/')).status()).toBe(403);
   });
 });
 
@@ -11174,8 +11175,7 @@ test.describe('app sidebar', () => {
 test.describe('per-person invitation', () => {
   test('PM can generate an invite link for an unlinked person and a new user can join through it', async ({ appPage: page, browser }) => {
     // Navigate to People page
-    await page.locator('.drawer-side .menu a', { hasText: 'People' }).click();
-    await page.waitForURL('**/people/');
+    await page.goto('/workspaces/settings/people/');
 
     // Sam Patel is seeded without a linked user — should have an Invite button
     const samRow = page.locator('.person-row').filter({ has: page.locator('input[value="Sam Patel"]') });
@@ -11207,10 +11207,9 @@ test.describe('per-person invitation', () => {
     // New user lands in the workspace
     await expect(newPage.locator('#workspace-name')).toHaveText("demo's workspace");
 
-    // Go to People page — Sam Patel should now be linked
-    await newPage.locator('.drawer-side .menu a', { hasText: 'People' }).click();
-    await newPage.waitForURL('**/people/');
-    const samLinked = newPage.locator('.person-row', { hasText: 'Sam Patel' });
+    // Back on the PM's People settings — Sam Patel should now be linked
+    await page.reload();
+    const samLinked = page.locator('.person-row').filter({ has: page.locator('input[value="Sam Patel"]') });
     await expect(samLinked.locator('.person-username')).toContainText('sampatel');
 
     await newCtx.close();
@@ -11249,7 +11248,6 @@ test.describe('i18n (German)', () => {
     const nav = page.locator('.drawer-side .menu');
     await expect(nav.locator('a', { hasText: 'Projekte' })).toBeVisible();
     await expect(nav.locator('a', { hasText: 'Ressourcen' })).toBeVisible();
-    await expect(nav.locator('a', { hasText: 'Personen' })).toBeVisible();
     await expect(page.locator('.sign-out-btn')).toHaveText('Abmelden');
     await expect(page.locator('.lang-btn', { hasText: 'DE' })).toHaveClass(/active/);
     const sortButton = page.locator('#project-sort-toggle');
@@ -11260,9 +11258,9 @@ test.describe('i18n (German)', () => {
     await expect(sortButton.locator('.sort-label-active')).toBeVisible();
 
     // The choice persists across navigation (language cookie / session).
-    await page.goto('/people/');
-    await expect(page.locator('.people-page-header h1')).toHaveText('Personen');
-    await expect(page.locator('.people-page-header')).toContainText('Teammitglieder, die du Aufgaben zuweisen kannst.');
+    await page.goto('/workspaces/settings/people/');
+    await expect(page.getByRole('heading', { level: 2, name: 'Personen', exact: true }).first()).toBeVisible();
+    await expect(page.locator('main')).toContainText('Teammitglieder, die du Aufgaben zuweisen kannst.');
 
     // Switch back to English.
     await page.locator('.lang-btn', { hasText: 'EN' }).click();
@@ -11344,7 +11342,7 @@ test.describe('i18n (German)', () => {
     await page.fill('input[name=password]', 'demo');
     await page.click('button[type=submit]');
     await page.waitForURL('/');
-    await expect(page.locator('.drawer-side .menu a', { hasText: 'Personen' })).toBeVisible();
+    await expect(page.locator('.drawer-side .menu a', { hasText: 'Ressourcen' })).toBeVisible();
     await ctx.close();
   });
 });

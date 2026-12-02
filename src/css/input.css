@@ -1049,14 +1049,9 @@ html, body { height: 100%; }
 }
 
 /* ===================================================================
-   People page
+   People settings
    =================================================================== */
 @layer components {
-  #people-page {
-    @apply p-6 max-w-5xl;
-  }
-  .people-page-header h1 { @apply text-xl font-semibold m-0 mb-1; }
-  .people-page-header p { @apply text-base-content/60 m-0 mb-4; }
   #people-content { @apply flex flex-col gap-6; }
   .teams-section,
   .people-section { @apply flex flex-col gap-2; }
@@ -1111,7 +1106,6 @@ html, body { height: 100%; }
   }
 
   @media (max-width: 550px) {
-    #people-page { @apply p-4; }
     .person-row { grid-template-columns: minmax(0, 1fr); }
     .person-name,
     .person-teams,

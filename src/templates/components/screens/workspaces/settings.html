@@ -27,6 +27,10 @@
       {% if error %}<p role="alert" class="text-error">{{ error }}</p>{% endif %}
       {% if settings_section == "general" %}
         {% include "components/screens/workspaces/settings-general.html" %}
+      {% elif settings_section == "people" %}
+        <p class="text-base-content/60 -mt-4">{% trans "Team members you can assign to tasks." %}</p>
+        <c-screens.people.people-content :people="people" :teams="teams" :is_pm="is_pm" />
+        <div id="invite-link-slot"></div>
       {% elif settings_section == "workload" %}
         <c-screens.workload.configuration :workspace="workspace" :options="options" :categories="categories" :memberships="memberships" />
       {% elif settings_section == "integrations" %}
