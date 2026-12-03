@@ -881,12 +881,6 @@ actor ProjectLead {
     identified_by: workspace/User where within.led_by(this)
 }
 
--- Project leads, the task's assignees, and any member while it is unassigned.
-actor TaskEditor {
-    within: Task
-    identified_by: workspace/User where within.editable_by(this)
-}
-
 ------------------------------------------------------------
 -- Surfaces
 ------------------------------------------------------------
@@ -1052,9 +1046,11 @@ surface ProjectStewardship {
         -- own question.
 }
 
--- The full-page task editor.
+-- The full-page task view, open to every workspace member. Those who may
+-- edit the task (Task.editable_by) also get the editor; everyone else sees
+-- the same information read-only.
 surface TaskDetail {
-    facing editor: TaskEditor
+    facing member: workspace/Member
     context task: Task
 
     exposes:
@@ -1070,9 +1066,49 @@ surface TaskDetail {
         task.successor_links
 
     provides:
-        UpdateTask(task, title, description, start, end, target_project, assignees, reason, editor)
-        LinkTaskToMilestone(task, milestone, reason, editor)
-        UnlinkTaskMilestone(task, editor)
+        UpdateTask(task, title, description, start, end, target_project, assignees, reason, member) when task.editable_by(member)
+        LinkTaskToMilestone(task, milestone, reason, member) when task.editable_by(member)
+        UnlinkTaskMilestone(task, member) when task.editable_by(member)
+}
+
+-- The project detail page's Plan tab: the project's work read as "what must
+-- be finished to reach each milestone", without a calendar. Open to every
+-- workspace member; read-only, each task opens the task.
+surface ProjectPlan {
+    facing member: workspace/Member
+    context project: Project
+
+    let unlinked_tasks = project.tasks where milestone = null
+
+    exposes:
+        for milestone in project.milestones:
+            milestone.title
+            milestone.description
+            milestone.date
+            for task in milestone.tasks:
+                task.title
+                task.description
+                task.status
+                task.start
+                task.end
+                task.assignees
+        -- The "No milestone" group.
+        for task in unlinked_tasks:
+            task.title
+            task.description
+            task.status
+            task.start
+            task.end
+            task.assignees
+
+    @guarantee MilestonesInDateOrder
+        -- Milestones are listed by date, earliest first, including those
+        -- without tasks; the "No milestone" group comes last and is shown
+        -- only when it has tasks.
+
+    @guarantee EveryTaskOnce
+        -- Each of the project's tasks appears exactly once: under its
+        -- milestone, or in the "No milestone" group.
 }
 
 -- PM-only planning controls.
