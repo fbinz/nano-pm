@@ -4,7 +4,7 @@
   The project's work as "what must be finished to reach each milestone": one
   horizontal line with the milestones on it in date order; under each stretch
   of line hang the tasks of the milestone at its end. Tasks on no milestone
-  get their own row below. Read-only; each task links to its detail page.
+  get their own row above. Read-only; each task links to its detail page.
 {% endcomment %}
 <div class="project-plan">
     {% if not tasks or not milestones %}
@@ -14,8 +14,22 @@
       </section>
     {% endif %}
 
+    {% if unlinked_tasks %}
+      <section class="plan-unlinked" aria-labelledby="plan-unlinked-title">
+        <header>
+          <h2 id="plan-unlinked-title">{% trans "No milestone" %}</h2>
+          <span class="badge badge-ghost">{{ unlinked_tasks|length }}</span>
+        </header>
+        <div class="plan-unlinked-grid">
+          {% for task in unlinked_tasks %}
+            <c-screens.projects.plan-task :task="task" />
+          {% endfor %}
+        </div>
+      </section>
+    {% endif %}
+
     {% if milestones %}
-      <div class="plan-timeline" role="region" aria-label="{% trans 'Tasks leading to each milestone' %}" tabindex="0">
+      <div class="plan-timeline" data-plan-timeline role="region" aria-label="{% trans 'Tasks leading to each milestone' %}" tabindex="0">
         <div class="plan-track">
           {% for milestone in milestones %}
             <div class="plan-stage" data-milestone-id="{{ milestone.id }}">
@@ -33,7 +47,7 @@
               <div class="plan-milestone">
                 <div class="plan-rail" aria-hidden="true">
                   <span class="plan-line"></span>
-                  <svg class="plan-diamond" width="26" height="26" viewBox="0 0 24 24"><path d="M12 1.5 22.5 12 12 22.5 1.5 12Z" /></svg>
+                  <svg class="plan-diamond" width="26" height="26" viewBox="0 0 24 24"><path d="M12 2.5 21.5 12 12 21.5 2.5 12Z" /></svg>
                   <span class="plan-line{% if forloop.last %} plan-line-end{% endif %}"></span>
                 </div>
                 <div class="plan-milestone-body">
@@ -48,17 +62,4 @@
       </div>
     {% endif %}
 
-    {% if unlinked_tasks %}
-      <section class="plan-unlinked" aria-labelledby="plan-unlinked-title">
-        <header>
-          <h2 id="plan-unlinked-title">{% trans "No milestone" %}</h2>
-          <span class="badge badge-ghost">{{ unlinked_tasks|length }}</span>
-        </header>
-        <div class="plan-unlinked-grid">
-          {% for task in unlinked_tasks %}
-            <c-screens.projects.plan-task :task="task" />
-          {% endfor %}
-        </div>
-      </section>
-    {% endif %}
 </div>

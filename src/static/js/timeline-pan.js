@@ -1,4 +1,5 @@
-// Shared click-and-drag panning for the editable chart and public roadmap.
+// Shared click-and-drag panning for the editable chart, public roadmap and
+// project Plan timeline.
 (() => {
   "use strict";
 
@@ -12,13 +13,14 @@
     if (evt.button !== 0 || evt.isPrimary === false) return;
     // Keep native touch/pen scrolling and editing/creation gestures intact.
     if (evt.pointerType && evt.pointerType !== 'mouse') return;
-    const sc = evt.target.closest?.('#grid-scroll, [data-roadmap-chart]');
+    const sc = evt.target.closest?.('#grid-scroll, [data-roadmap-chart], [data-plan-timeline]');
     if (!sc || evt.shiftKey || sc.classList.contains('creation-mode')) return;
     if (evt.target.closest(INTERACTIVE_SELECTOR)) return;
 
     const roadmap = sc.hasAttribute('data-roadmap-chart');
+    const plan = sc.hasAttribute('data-plan-timeline');
     const rect = sc.getBoundingClientRect();
-    const leftW = roadmap
+    const leftW = plan ? 0 : roadmap
       ? sc.querySelector('.roadmap-project-label')?.getBoundingClientRect().width || 0
       : parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--left-w')) || 240;
     // Leave project labels and native scrollbar drags alone.

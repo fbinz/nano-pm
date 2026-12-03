@@ -9428,7 +9428,7 @@ print('ready')
     await expect(beta.locator('.plan-column [data-task-id]')).toHaveCount(1);
     await expect(beta.getByRole('link', { name: 'Cutover and deprecation', exact: true })).toBeVisible();
     await expect(beta.locator('[data-status]')).toHaveAttribute('data-status', 'planned');
-    // Tasks on no milestone get their own row below the line.
+    // Tasks on no milestone get their own row above the line.
     const unlinked = page.getByRole('region', { name: 'No milestone', exact: true });
     await expect(unlinked.locator('[data-task-id]')).toHaveCount(2);
     await expect(unlinked.getByRole('link', { name: 'Spike on auth changes', exact: true })).toBeVisible();
@@ -9436,9 +9436,76 @@ print('ready')
     await expect(unlinked).toContainText('Alex Chen');
     const timelineBox = await timeline.boundingBox();
     const unlinkedBox = await unlinked.boundingBox();
-    expect(unlinkedBox.y).toBeGreaterThanOrEqual(timelineBox.y + timelineBox.height);
+    expect(unlinkedBox.y + unlinkedBox.height).toBeLessThanOrEqual(timelineBox.y);
+    // Milestones that fit share the full width instead of bunching up on the left.
+    const trackBox = await timeline.locator('.plan-track').boundingBox();
+    expect(trackBox.width).toBeGreaterThanOrEqual(timelineBox.width - 1);
+    expect(await timeline.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    // On a wide screen the Plan tab uses the whole window, not the reading width of other tabs.
+    await page.setViewportSize({ width: 1800, height: 900 });
+    const wideBox = await timeline.boundingBox();
+    const padding = await page.locator('#project-detail-page').evaluate(el => parseFloat(getComputedStyle(el).paddingRight));
+    expect(wideBox.x + wideBox.width).toBeGreaterThanOrEqual(1800 - padding - 1);
+    // ...and the remaining height, so its horizontal scrollbar sits at the bottom of the window.
+    const bottom = await page.locator('#project-detail-page').evaluate(el => parseFloat(getComputedStyle(el).paddingBottom));
+    expect(wideBox.y + wideBox.height).toBeGreaterThanOrEqual(900 - bottom - 1);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
     // Each task appears exactly once.
     await expect(page.locator('.project-plan [data-task-id]')).toHaveCount(3);
+  });
+
+  test('dragging the project plan timeline pans it with grab cursors', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const end = await page.locator('.bar', { hasText: 'Cutover and deprecation' }).getAttribute('data-end');
+    // Enough milestones to overflow the width, and a long description to overflow the height.
+    for (let i = 1; i <= 4; i++) {
+      const date = new Date(Date.parse(end) + i * 7 * 86400000).toISOString().slice(0, 10);
+      expect(await postForm(page, `/projects/${projectId}/milestones/`, { date })).toBe(200);
+    }
+    await mcp.db(`Milestone.objects.filter(title='v2 API beta').update(description='\\n'.join(f'Readiness check {i}' for i in range(1, 41)))\nprint('null')`);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(`/projects/${projectId}/?tab=plan`);
+    const timeline = page.getByRole('region', { name: 'Tasks leading to each milestone' });
+    await expect(timeline.locator('.plan-stage')).toHaveCount(5);
+    await expect(timeline).toHaveCSS('cursor', 'grab');
+    const start = await timeline.evaluate(el => {
+      el.scrollLeft = 100;
+      el.scrollTop = 0;
+      return { left: el.scrollLeft, maxLeft: el.scrollWidth - el.clientWidth, maxTop: el.scrollHeight - el.clientHeight };
+    });
+    expect(start.maxLeft).toBeGreaterThan(200);
+    expect(start.maxTop).toBeGreaterThan(100);
+    const box = await timeline.boundingBox();
+    // The line itself is empty space.
+    const x = box.x + 600;
+    const y = box.y + 22;
+    await page.mouse.move(x, y + 80);
+    await page.mouse.down();
+    await expect(timeline).toHaveCSS('cursor', 'grabbing');
+    await page.mouse.move(x - 80, y + 20, { steps: 8 });
+    // The timeline scrolls in both directions inside the window, like the Gantt chart.
+    await expect.poll(() => timeline.evaluate(el => el.scrollLeft)).toBe(start.left + 80);
+    await expect.poll(() => timeline.evaluate(el => el.scrollTop)).toBe(60);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await page.mouse.up();
+    await expect(timeline).toHaveCSS('cursor', 'grab');
+    // An interrupted drag must not leave a grabbing cursor or active listeners.
+    await page.mouse.down();
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect(timeline).toHaveCSS('cursor', 'grab');
+    await page.mouse.up();
+    // Task links still open the task instead of panning.
+    const link = timeline.getByRole('link', { name: 'Cutover and deprecation', exact: true });
+    await link.scrollIntoViewIfNeeded();
+    const left = await timeline.evaluate(el => el.scrollLeft);
+    const linkBox = await link.boundingBox();
+    await page.mouse.move(linkBox.x + 10, linkBox.y + linkBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(linkBox.x - 70, linkBox.y + linkBox.height / 2, { steps: 4 });
+    await page.mouse.up();
+    expect(await timeline.evaluate(el => el.scrollLeft)).toBe(left);
+    await link.click();
+    await expect(page.locator('#task-detail-page h1')).toHaveText('Cutover and deprecation');
   });
 
   test('project detail is workspace-scoped and handles empty projects', async ({ appPage: page }) => {
