@@ -125,6 +125,8 @@ class TaskCreate(Mutation, kw_only=True):
     description: Text = ""
     assignee_ids: IDs = []
     milestone_id: ID | None = None
+    # Needed when joining a milestone that requires a reason and ends earlier.
+    move_reason: Annotated[str, msgspec.Meta(max_length=500)] = ""
 
 
 class TaskUpdate(ObjectChange, kw_only=True):

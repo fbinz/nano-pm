@@ -7,6 +7,7 @@
     class="popover"
     data-initial="{{ is_initial|yesno:'true,false' }}"
     data-discard-url="/tasks/{{ task.id }}/delete/"
+    data-project-id="{{ task.project_id }}"
     data-on:submit__prevent="nano.taskFormReady(el) && @post('/tasks/{{ task.id }}/update/', { contentType: 'form' })"
   >
     {% csrf_token %}

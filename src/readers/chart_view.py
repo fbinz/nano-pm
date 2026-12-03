@@ -114,8 +114,7 @@ class ProjectRowVM:
     # project's header row keep rendering — they live on the header line, not
     # the per-task rows.
     collapsed: bool = False
-    # True for an active project with no milestone after today. Task-linked
-    # milestones use their task's end date, matching their rendered position.
+    # True for an active project with no milestone after today.
     missing_future_milestone: bool = False
     # True when the project is marked complete (only ever present in row_groups
     # when the show-completed filter is on; rendered dimmed with a badge).

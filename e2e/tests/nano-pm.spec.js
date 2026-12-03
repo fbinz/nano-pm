@@ -12174,6 +12174,47 @@ print(json.dumps(True))`);
     expect(reasons).toEqual(['Cutover needs a soak week']);
   });
 
+  test('a milestone history records every task joining and leaving it, from the first one on', async ({ appPage: page }) => {
+    const ids = await plan();
+    const history = `print(json.dumps([e.changes.get('tasks') for e in ActivityEvent.objects.filter(action='milestone.updated', entity_label='Checkpoint').order_by('id')]))`;
+    expect(await link(page, ids.a, ids.milestone)).toBe(200);
+    expect(await link(page, ids.b, ids.milestone)).toBe(200);
+    expect(await link(page, ids.a, 0)).toBe(200);
+    expect(await mcp.db(history)).toEqual([
+      { from: [], to: ['Write the list'] },
+      { from: ['Write the list'], to: ['Write the list', 'Ship the list'] },
+      { from: ['Write the list', 'Ship the list'], to: ['Ship the list'] },
+    ]);
+  });
+
+  test('a task cannot join a milestone of another project, even while changing project', async ({ appPage: page }) => {
+    const ids = await plan();
+    const other = await mcp.db(`print(json.dumps(Milestone.objects.get(title='Soft launch').pk))`);
+    const refused = await postFormText(page, `/tasks/${ids.b}/update/`, { milestone_id: String(other) });
+    expect(refused.text).toMatch(/Choose a milestone from/);
+    // Changing project at the same time: the old project's milestone is refused too.
+    const moving = await postFormText(page, `/tasks/${ids.b}/update/`, { project_id: String(ids.other), milestone_id: String(ids.milestone) });
+    expect(moving.text).toMatch(/Choose a milestone from/);
+    expect(await state(ids)).toMatchObject({ linked: [], tasks: { 'Ship the list': ['2031-01-10', '2031-01-20', 'API Migration'] } });
+  });
+
+  test('moving a task to another project in its drawer needs no reason for the milestone it leaves', async ({ appPage: page }) => {
+    const ids = await plan();
+    await mcp.db(`Milestone.objects.filter(pk=${ids.milestone}).update(require_move_reason=True); print(json.dumps(True))`);
+    expect(await link(page, ids.a, ids.milestone)).toBe(200);
+    await page.reload();
+    const bar = page.locator(`#bar-${ids.a}`);
+    await bar.scrollIntoViewIfNeeded();
+    await bar.click();
+    const drawer = page.locator('#task-popover');
+    await drawer.locator('#task-project').selectOption(String(ids.other));
+    await drawer.locator('#task-end').fill('2031-02-20');
+    await drawer.locator('button[type=submit]').click();
+    await expect(page.locator('#milestone-move-dialog')).not.toBeVisible();
+    await expect(drawer).toHaveCount(0);
+    expect(await state(ids)).toMatchObject({ date: '2031-02-01', linked: [], tasks: { 'Write the list': ['2031-01-05', '2031-02-20', 'Onboarding revamp'] } });
+  });
+
   test('MCP links tasks to milestones from the task side only', async ({ appPage: page }) => {
     const api = await mcp.setup(page);
     const project = (await api.mutate('create_project', { name: 'Lists' })).item;
@@ -12189,11 +12230,19 @@ print(json.dumps(True))`);
     milestone = (await api.call('get_milestone', { ...api.scope, id: milestone.id })).item;
     expect(milestone.task_ids.sort((x, y) => x - y)).toEqual([a.id, b.id].sort((x, y) => x - y));
     expect(milestone.date).toBe('2031-02-01');
+    // Creating a task straight onto a milestone that requires a reason takes one.
+    await api.mutate('update_milestone', { id: milestone.id, if_match: milestone.revision, require_move_reason: true });
+    milestone = (await api.call('get_milestone', { ...api.scope, id: milestone.id })).item;
+    const late = await api.raw('create_task', { ...api.scope, operation_id: mcp.randomUUID(), project_id: project.id, title: 'C', start: '2031-02-01', end: '2031-02-08', milestone_id: milestone.id });
+    expect(JSON.stringify(late)).toContain('reason_required');
+    await api.mutate('create_task', { project_id: project.id, title: 'C', start: '2031-02-01', end: '2031-02-08', milestone_id: milestone.id, move_reason: 'Launch prep added' });
+    milestone = (await api.call('get_milestone', { ...api.scope, id: milestone.id })).item;
+    expect(milestone.date).toBe('2031-02-08');
     const linking = await api.raw('update_milestone', { ...api.scope, operation_id: mcp.randomUUID(), id: milestone.id, if_match: milestone.revision, task_id: null });
     expect(JSON.stringify(linking)).toMatch(/unknown field/i);
-    const early = await api.raw('update_milestone', { ...api.scope, operation_id: mcp.randomUUID(), id: milestone.id, if_match: milestone.revision, date: '2031-01-15' });
-    expect(JSON.stringify(early)).toContain('B');
-    expect((await api.call('get_milestone', { ...api.scope, id: milestone.id })).item.date).toBe('2031-02-01');
+    const early = await api.raw('update_milestone', { ...api.scope, operation_id: mcp.randomUUID(), id: milestone.id, if_match: milestone.revision, date: '2031-01-15', move_reason: 'Pull it in' });
+    expect(JSON.stringify(early)).toMatch(/can.t move before/);
+    expect((await api.call('get_milestone', { ...api.scope, id: milestone.id })).item.date).toBe('2031-02-08');
     expect((await api.call('get_task', { ...api.scope, id: b.id })).item.end).toBe('2031-01-20');
   });
 });

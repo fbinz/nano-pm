@@ -407,6 +407,7 @@ def create_task(r, p):
         description=p.description,
         assignee_ids=p.assignee_ids,
         milestone_id=p.milestone_id,
+        reason=p.move_reason,
         actor=r.user,
     )
     obj.refresh_from_db()
@@ -587,7 +588,7 @@ def update_milestone(r, p):
     s.ObjectChange, cap="core.write", mutation=True, destructive=True, scheduling=True
 )
 def delete_milestone(r, p):
-    """Delete a milestone without deleting its linked task."""
+    """Delete a milestone; its tasks stay and simply have no milestone."""
     obj = lookup(Milestone, p.id, r.workspace)
     match(p, view.milestone(obj))
     milestones.delete_milestone(

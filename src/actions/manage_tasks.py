@@ -2,7 +2,9 @@
 
 from datetime import date, timedelta
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils.translation import gettext as _
 
 from data.models import Project, Task, Person, Milestone
 from actions.activity import record_cascade, change_set, created_changes, deleted_changes, log_activity, snapshot
@@ -35,27 +37,37 @@ def _task_values(task: Task) -> dict:
     return values
 
 
-def _set_task_milestone(task: Task, milestone_id: int | None, *, workspace, actor) -> None:
+def _with_tasks(milestone: Milestone) -> dict:
+    """Milestone history values, always including its (possibly empty) task list."""
+    return {**milestone_values(milestone),
+            "tasks": list(milestone.tasks.order_by("end", "id").values_list("title", flat=True))}
+
+
+def _set_task_milestone(task: Task, milestone_id: int | None, *, workspace, actor, left_id=None) -> None:
     """Put a task on a milestone of its project, or take it off (0). Never
-    creates or deletes milestones; both milestones' histories record it."""
+    creates or deletes milestones; both milestones' histories record it.
+    A milestone of another project is refused, except the one the task just
+    left by changing project (``left_id``), which it simply stays off."""
     if milestone_id is None:
         return
     selected = None
     if milestone_id:
         selected = Milestone.objects.filter(id=milestone_id, project=task.project).first()
         if selected is None:
-            return
+            if milestone_id == left_id:
+                return
+            raise ValidationError(_("Choose a milestone from the task's project."))
     current = task.milestone
     if (current.id if current else None) == (selected.id if selected else None):
         return
     touched = [m for m in (current, selected) if m is not None]
-    before = {m.id: milestone_values(m) for m in touched}
+    before = {m.id: _with_tasks(m) for m in touched}
     task.milestone = selected
     task.save(update_fields=["milestone"])
     for milestone in touched:
         log_activity(
             workspace=workspace, actor=actor, action="milestone.updated", entity=milestone,
-            changes=change_set(before[milestone.id], milestone_values(milestone)),
+            changes=change_set(before[milestone.id], _with_tasks(milestone)),
             skip_empty_changes=True,
         )
 
@@ -131,9 +143,11 @@ def update_task(
             t.project = new_proj
     t.save()
     # A task leaving its project leaves its milestone.
+    left_id = None
     if t.milestone is not None and t.milestone.project_id != t.project_id:
+        left_id = t.milestone_id
         _set_task_milestone(t, 0, workspace=workspace, actor=actor)
-    _set_task_milestone(t, milestone_id, workspace=workspace, actor=actor)
+    _set_task_milestone(t, milestone_id, workspace=workspace, actor=actor, left_id=left_id)
     require_push_reason([(t, t.end)], reason)
     if assignee_ids is not None:
         valid_ids = list(

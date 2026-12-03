@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nano-pm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 10:06+0100\n"
+"POT-Creation-Date: 2026-12-03 10:12+0100\n"
 "PO-Revision-Date: 2026-05-30 13:00+0200\n"
 "Last-Translator: nano-pm\n"
 "Language-Team: German\n"
@@ -48,6 +48,10 @@ msgid ""
 msgstr ""
 "„%(milestone)s“ hat Aufgaben und bleibt deshalb in deren Projekt. Nimm die "
 "Aufgaben zuerst heraus."
+
+#: actions/manage_tasks.py:59
+msgid "Choose a milestone from the task's project."
+msgstr "Wähle einen Meilenstein aus dem Projekt der Aufgabe."
 
 #: actions/manage_workload.py:57
 msgid "No check-in is due, so there is nothing to snooze."
@@ -326,7 +330,7 @@ msgid "%(actor)s %(verb)s %(entity)s %(label)s"
 msgstr "%(actor)s hat %(entity)s %(label)s %(verb)s"
 
 #: data/models/activity.py:143 interfaces/web/detail_forms.py:43
-#: templates/components/screens/gantt/task-popover.html:61
+#: templates/components/screens/gantt/task-popover.html:62
 #: templates/components/screens/projects/plan.html:15
 #: templates/components/screens/tasks/detail.html:57
 msgid "Assignees"
@@ -362,14 +366,14 @@ msgstr "Datum"
 #: interfaces/web/detail_forms.py:102
 #: templates/components/screens/gantt/milestone-popover.html:21
 #: templates/components/screens/gantt/project-popover.html:23
-#: templates/components/screens/gantt/task-popover.html:26
+#: templates/components/screens/gantt/task-popover.html:27
 #: templates/components/screens/projects/brief.html:5
 #: templates/components/screens/tasks/detail.html:49
 msgid "Description"
 msgstr "Beschreibung"
 
 #: data/models/activity.py:151
-#: templates/components/screens/gantt/task-popover.html:35
+#: templates/components/screens/gantt/task-popover.html:36
 msgid "End"
 msgstr "Ende"
 
@@ -388,7 +392,7 @@ msgstr "Vorgänger"
 
 #: data/models/activity.py:155 interfaces/web/detail_forms.py:41
 #: templates/components/screens/gantt/milestone-popover.html:52
-#: templates/components/screens/gantt/task-popover.html:40
+#: templates/components/screens/gantt/task-popover.html:41
 #: templates/components/screens/projects/detail.html:34
 msgid "Project"
 msgstr "Projekt"
@@ -428,7 +432,7 @@ msgid "Require move reason"
 msgstr "Begründung beim Verschieben erforderlich"
 
 #: data/models/activity.py:163 interfaces/web/detail_forms.py:39
-#: templates/components/screens/gantt/task-popover.html:31
+#: templates/components/screens/gantt/task-popover.html:32
 #: templates/components/screens/projects/plan.html:13
 #: templates/components/screens/tasks/detail.html:36
 msgid "Start"
@@ -473,7 +477,7 @@ msgstr "Erlaubte Domains für öffentliche Abonnements"
 
 #: data/models/activity.py:172 interfaces/web/detail_forms.py:37
 #: templates/components/screens/gantt/milestone-popover.html:17
-#: templates/components/screens/gantt/task-popover.html:22
+#: templates/components/screens/gantt/task-popover.html:23
 msgid "Title"
 msgstr "Titel"
 
@@ -760,13 +764,13 @@ msgid "End (exclusive)"
 msgstr "Ende (exklusiv)"
 
 #: interfaces/web/detail_forms.py:47
-#: templates/components/screens/gantt/task-popover.html:48
+#: templates/components/screens/gantt/task-popover.html:49
 #: templates/components/screens/tasks/detail.html:69
 msgid "Milestone"
 msgstr "Meilenstein"
 
 #: interfaces/web/detail_forms.py:48
-#: templates/components/screens/gantt/task-popover.html:50
+#: templates/components/screens/gantt/task-popover.html:51
 #: templates/components/screens/tasks/detail.html:80
 msgid "No milestone"
 msgstr "Kein Meilenstein"
@@ -1223,12 +1227,12 @@ msgctxt "Gantt axis day abbreviation"
 msgid "Sun"
 msgstr "So"
 
-#: readers/chart_view.py:255
+#: readers/chart_view.py:254
 msgctxt "Gantt axis ISO week prefix"
 msgid "W"
 msgstr "KW"
 
-#: readers/chart_view.py:653
+#: readers/chart_view.py:652
 msgid "Unassigned"
 msgstr "Nicht zugewiesen"
 
@@ -1472,7 +1476,7 @@ msgstr "Abmelden"
 #: templates/components/layouts/app-shell.html:104
 #: templates/components/screens/gantt/milestone-popover.html:63
 #: templates/components/screens/gantt/project-popover.html:123
-#: templates/components/screens/gantt/task-popover.html:121
+#: templates/components/screens/gantt/task-popover.html:122
 #: templates/components/screens/gitlab/issue-actions.html:33
 #: templates/components/screens/projects/index.html:29
 #: templates/components/screens/projects/journal-edit.html:17
@@ -1684,7 +1688,7 @@ msgstr "+ Erstelle dein erstes Projekt"
 
 #: templates/components/screens/gantt/chart_resource.html:72
 #: templates/components/screens/gantt/project-group.html:74
-#: templates/components/screens/gantt/task-popover.html:17
+#: templates/components/screens/gantt/task-popover.html:18
 msgid "Open task details"
 msgstr "Aufgabendetails öffnen"
 
@@ -1784,13 +1788,13 @@ msgid "Delete this milestone?"
 msgstr "Diesen Meilenstein löschen?"
 
 #: templates/components/screens/gantt/milestone-popover.html:66
-#: templates/components/screens/gantt/task-popover.html:124
+#: templates/components/screens/gantt/task-popover.html:125
 msgid "Delete"
 msgstr "Löschen"
 
 #: templates/components/screens/gantt/milestone-popover.html:68
 #: templates/components/screens/gantt/project-popover.html:133
-#: templates/components/screens/gantt/task-popover.html:126
+#: templates/components/screens/gantt/task-popover.html:127
 #: templates/components/screens/workspaces/settings-general.html:20
 #: templates/components/screens/workspaces/settings-sharing.html:17
 msgid "Save"
@@ -1843,7 +1847,7 @@ msgid "Clear team filter"
 msgstr "Teamfilter löschen"
 
 #: templates/components/screens/gantt/project-popover.html:36
-#: templates/components/screens/gantt/task-popover.html:63
+#: templates/components/screens/gantt/task-popover.html:64
 #: templates/components/screens/projects/brief.html:6
 #: templates/components/screens/projects/plan.html:28
 #: templates/components/screens/tasks/detail.html:62
@@ -1852,7 +1856,7 @@ msgid "Nobody assigned"
 msgstr "Niemand zugewiesen"
 
 #: templates/components/screens/gantt/project-popover.html:42
-#: templates/components/screens/gantt/task-popover.html:69
+#: templates/components/screens/gantt/task-popover.html:70
 #: templates/components/screens/workload/content.html:78
 #, python-format
 msgid "Remove %(name)s"
@@ -1867,7 +1871,7 @@ msgid "Add responsible person…"
 msgstr "Verantwortliche Person hinzufügen…"
 
 #: templates/components/screens/gantt/project-popover.html:63
-#: templates/components/screens/gantt/task-popover.html:90
+#: templates/components/screens/gantt/task-popover.html:91
 msgid "Assign to me"
 msgstr "Mir zuweisen"
 
@@ -1943,7 +1947,7 @@ msgstr "Erledigte ausblenden"
 msgid "Show completed"
 msgstr "Erledigte anzeigen"
 
-#: templates/components/screens/gantt/task-popover.html:58
+#: templates/components/screens/gantt/task-popover.html:59
 msgid ""
 "Choose the milestone of this project that this task counts toward. A task "
 "ending later moves the milestone out. Create milestones from the project "
@@ -1953,33 +1957,33 @@ msgstr ""
 "die Aufgabe später, wird der Meilenstein nach hinten verschoben. Erstelle "
 "Meilensteine über die Projektzeitleiste."
 
-#: templates/components/screens/gantt/task-popover.html:78
+#: templates/components/screens/gantt/task-popover.html:79
 msgid "Add assignee"
 msgstr "Zuständige Person hinzufügen"
 
-#: templates/components/screens/gantt/task-popover.html:80
+#: templates/components/screens/gantt/task-popover.html:81
 msgid "Add assignee…"
 msgstr "Zuständige Person hinzufügen…"
 
-#: templates/components/screens/gantt/task-popover.html:94
+#: templates/components/screens/gantt/task-popover.html:95
 #: templates/components/screens/tasks/detail.html:85
 msgid "Dependencies"
 msgstr "Abhängigkeiten"
 
-#: templates/components/screens/gantt/task-popover.html:98
+#: templates/components/screens/gantt/task-popover.html:99
 msgid "depends on"
 msgstr "hängt ab von"
 
-#: templates/components/screens/gantt/task-popover.html:100
-#: templates/components/screens/gantt/task-popover.html:108
+#: templates/components/screens/gantt/task-popover.html:101
+#: templates/components/screens/gantt/task-popover.html:109
 msgid "Remove dependency"
 msgstr "Abhängigkeit entfernen"
 
-#: templates/components/screens/gantt/task-popover.html:106
+#: templates/components/screens/gantt/task-popover.html:107
 msgid "blocks"
 msgstr "blockiert"
 
-#: templates/components/screens/gantt/task-popover.html:113
+#: templates/components/screens/gantt/task-popover.html:114
 msgid ""
 "No dependencies. Drag from a bar's right-edge handle onto another bar to "
 "create one."
@@ -1987,7 +1991,7 @@ msgstr ""
 "Keine Abhängigkeiten. Ziehe vom rechten Rand eines Balkens auf einen anderen "
 "Balken, um eine zu erstellen."
 
-#: templates/components/screens/gantt/task-popover.html:124
+#: templates/components/screens/gantt/task-popover.html:125
 msgid "Delete this task?"
 msgstr "Diese Aufgabe löschen?"
 

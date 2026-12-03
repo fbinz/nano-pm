@@ -122,6 +122,9 @@
       delete form.dataset.reasonConfirmed;
       return true;
     }
+    // A task leaving its project leaves its milestone, so nothing is pushed.
+    const project = form.elements.project_id?.value;
+    if (project && project !== form.dataset.projectId) return true;
     const option = form.querySelector('#task-milestone-select option:checked');
     const end = form.elements.end?.value;
     if (!option?.value || option.dataset.guarded !== 'true' || !end || end <= option.dataset.date) return true;
