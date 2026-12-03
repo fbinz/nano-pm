@@ -46,7 +46,7 @@
         <c-screens.projects.brief :project="project" :responsible_people="responsible_people" />
       {% endif %}
     {% elif tab == 'plan' %}
-      <c-screens.projects.plan :project="project" :tasks="tasks" :milestones="milestones" />
+      <c-screens.projects.plan :project="project" :tasks="tasks" :milestones="milestones" :unlinked_tasks="unlinked_tasks" />
     {% elif tab == 'gitlab' %}
       <c-screens.gitlab.project :project="project" :connection="gitlab_connection" :form="gitlab_binding_form" :issues="gitlab_issues" :destinations="gitlab_destinations" :summary="gitlab_summary" :selected_state="gitlab_state" :can_edit="can_edit" :is_pm="is_pm" />
     {% else %}

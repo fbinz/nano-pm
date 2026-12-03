@@ -96,8 +96,15 @@ def render_workspace(request, project, *, form=None, entry_form=None, phase_form
         form = ProjectDetailForm(project=project, workspace=request.workspace)
     tasks = list(project.tasks.prefetch_related("assignees"))
     today = timezone.localdate()
+    milestones = list(project.milestones.all())
+    tasks_by_milestone = {milestone.id: [] for milestone in milestones}
+    unlinked_tasks = []
     for task in tasks:
-        task.status_label = status_for_dates(task.start, task.end, today).label
+        task_status = status_for_dates(task.start, task.end, today)
+        task.status_value, task.status_label = task_status.value, task_status.label
+        tasks_by_milestone.get(task.milestone_id, unlinked_tasks).append(task)
+    for milestone in milestones:
+        milestone.plan_tasks = tasks_by_milestone[milestone.id]
     journal_submission = reply_entry_id is not None or edit_entry_id is not None
     kind = request.POST.get("journal_kind", "") if journal_submission else request.GET.get("kind", "")
     page = request.POST.get("journal_page", "") if journal_submission else request.GET.get("page")
@@ -116,7 +123,7 @@ def render_workspace(request, project, *, form=None, entry_form=None, phase_form
     context = {
         "project": project, "form": form, "can_edit": can_edit,
         "edit_label": _("Edit project"), "save_label": _("Save project"),
-        "tasks": tasks, "milestones": project.milestones.all(),
+        "tasks": tasks, "milestones": milestones, "unlinked_tasks": unlinked_tasks,
         "responsible_people": project.responsible_people.all(),
         "tab": tab, "has_gitlab": has_gitlab, "journal": journal, "selected_kind": kind,
         "journal_filters": [("", _("All entries")), ("decision", _("Decisions")), ("question", _("Questions")), ("update", _("Updates"))],

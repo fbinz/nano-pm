@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: nano-pm\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 10:12+0100\n"
+"POT-Creation-Date: 2026-12-03 23:36+0100\n"
 "PO-Revision-Date: 2026-05-30 13:00+0200\n"
 "Last-Translator: nano-pm\n"
 "Language-Team: German\n"
@@ -331,7 +331,6 @@ msgstr "%(actor)s hat %(entity)s %(label)s %(verb)s"
 
 #: data/models/activity.py:143 interfaces/web/detail_forms.py:43
 #: templates/components/screens/gantt/task-popover.html:62
-#: templates/components/screens/projects/plan.html:15
 #: templates/components/screens/tasks/detail.html:57
 msgid "Assignees"
 msgstr "Zuständige"
@@ -433,13 +432,11 @@ msgstr "Begründung beim Verschieben erforderlich"
 
 #: data/models/activity.py:163 interfaces/web/detail_forms.py:39
 #: templates/components/screens/gantt/task-popover.html:32
-#: templates/components/screens/projects/plan.html:13
 #: templates/components/screens/tasks/detail.html:36
 msgid "Start"
 msgstr "Start"
 
 #: data/models/activity.py:164
-#: templates/components/screens/projects/plan.html:12
 msgid "Status"
 msgstr "Status"
 
@@ -758,7 +755,7 @@ msgid "The requested MCP resource does not match this site."
 msgstr "Die angeforderte MCP-Ressource gehört nicht zu dieser Website."
 
 #: interfaces/web/detail_forms.py:40
-#: templates/components/screens/projects/plan.html:14
+#: templates/components/screens/projects/plan-task.html:10
 #: templates/components/screens/tasks/detail.html:40
 msgid "End (exclusive)"
 msgstr "Ende (exklusiv)"
@@ -771,6 +768,7 @@ msgstr "Meilenstein"
 
 #: interfaces/web/detail_forms.py:48
 #: templates/components/screens/gantt/task-popover.html:51
+#: templates/components/screens/projects/plan.html:54
 #: templates/components/screens/tasks/detail.html:80
 msgid "No milestone"
 msgstr "Kein Meilenstein"
@@ -968,31 +966,31 @@ msgstr "Profil gespeichert."
 msgid "Password changed."
 msgstr "Passwort geändert."
 
-#: interfaces/web/project_workspace.py:118
+#: interfaces/web/project_workspace.py:125
 msgid "Edit project"
 msgstr "Projekt bearbeiten"
 
-#: interfaces/web/project_workspace.py:118
+#: interfaces/web/project_workspace.py:125
 msgid "Save project"
 msgstr "Projekt speichern"
 
-#: interfaces/web/project_workspace.py:122
+#: interfaces/web/project_workspace.py:129
 msgid "All entries"
 msgstr "Alle Einträge"
 
-#: interfaces/web/project_workspace.py:122
+#: interfaces/web/project_workspace.py:129
 msgid "Decisions"
 msgstr "Entscheidungen"
 
-#: interfaces/web/project_workspace.py:122
+#: interfaces/web/project_workspace.py:129
 msgid "Questions"
 msgstr "Fragen"
 
-#: interfaces/web/project_workspace.py:122
+#: interfaces/web/project_workspace.py:129
 msgid "Updates"
 msgstr "Neuigkeiten"
 
-#: interfaces/web/project_workspace.py:156 interfaces/web/projects.py:224
+#: interfaces/web/project_workspace.py:163 interfaces/web/projects.py:224
 msgid ""
 "Another active project already collects this GitLab prefix. Disable "
 "collection or change its prefix before reopening."
@@ -1001,7 +999,7 @@ msgstr ""
 "Deaktiviere das Sammeln oder ändere das Präfix, bevor du das Projekt wieder "
 "öffnest."
 
-#: interfaces/web/project_workspace.py:180
+#: interfaces/web/project_workspace.py:187
 #, python-format
 msgid "Now in %(phase)s. All saved."
 msgstr "Neue Phase: %(phase)s. Alles gespeichert."
@@ -1762,7 +1760,6 @@ msgstr "Ausblenden"
 
 #: templates/components/screens/gantt/milestone-popover.html:26
 #: templates/components/screens/gantt/milestone-popover.html:27
-#: templates/components/screens/projects/plan.html:5
 msgid "Tasks"
 msgstr "Aufgaben"
 
@@ -1849,7 +1846,7 @@ msgstr "Teamfilter löschen"
 #: templates/components/screens/gantt/project-popover.html:36
 #: templates/components/screens/gantt/task-popover.html:64
 #: templates/components/screens/projects/brief.html:6
-#: templates/components/screens/projects/plan.html:28
+#: templates/components/screens/projects/plan-task.html:11
 #: templates/components/screens/tasks/detail.html:62
 #: templates/public/roadmap.html:67
 msgid "Nobody assigned"
@@ -2580,22 +2577,28 @@ msgstr "bearbeitet"
 msgid "Project lifecycle"
 msgstr "Projektverlauf"
 
-#: templates/components/screens/projects/plan.html:11
-msgid "Task"
-msgstr "Aufgabe"
-
-#: templates/components/screens/projects/plan.html:35
+#: templates/components/screens/projects/plan.html:12
 msgid "No tasks yet."
 msgstr "Noch keine Aufgaben."
 
-#: templates/components/screens/projects/plan.html:40
-#: templates/components/screens/workspaces/settings-general.html:12
-msgid "Milestones"
-msgstr "Meilensteine"
-
-#: templates/components/screens/projects/plan.html:52
+#: templates/components/screens/projects/plan.html:13
 msgid "No milestones yet."
 msgstr "Noch keine Meilensteine."
+
+#: templates/components/screens/projects/plan.html:18
+msgid "Tasks leading to each milestone"
+msgstr "Aufgaben bis zu jedem Meilenstein"
+
+#: templates/components/screens/projects/plan.html:25
+#, python-format
+msgid "%(counter)s task"
+msgid_plural "%(counter)s tasks"
+msgstr[0] "%(counter)s Aufgabe"
+msgstr[1] "%(counter)s Aufgaben"
+
+#: templates/components/screens/projects/plan.html:29
+msgid "No tasks linked yet."
+msgstr "Noch keine Aufgaben verknüpft."
 
 #: templates/components/screens/tasks/detail.html:33
 msgid "Task overview"
@@ -3106,6 +3109,10 @@ msgstr "Durchschnittlicher Anteil"
 msgid "Rename"
 msgstr "Umbenennen"
 
+#: templates/components/screens/workspaces/settings-general.html:12
+msgid "Milestones"
+msgstr "Meilensteine"
+
 #: templates/components/screens/workspaces/settings-general.html:19
 msgid ""
 "Reasons are optional unless the milestone requires one. Required reasons are "
@@ -3310,6 +3317,9 @@ msgid ""
 msgstr ""
 "Deine E-Mail-Adresse wird in diesem Browser für weitere Abonnements dieser "
 "Roadmap gespeichert."
+
+#~ msgid "Task"
+#~ msgstr "Aufgabe"
 
 #~ msgid "Proposed milestones"
 #~ msgstr "Vorgeschlagene Meilensteine"

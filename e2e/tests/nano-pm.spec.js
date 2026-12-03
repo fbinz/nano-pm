@@ -7218,7 +7218,7 @@ print(json.dumps({'phases': list(Project.objects.order_by('id').values_list('pha
     await page.reload();
     await expect(page.locator('[data-journal-entry]')).toContainText('Keep login unchanged');
     await page.getByRole('link', { name: 'Plan', exact: true }).click();
-    await expect(page.getByRole('heading', { name: /^Tasks/ })).toBeVisible();
+    await expect(page.locator('.project-plan')).toBeVisible();
     await expect(page.locator('#project-detail-page')).toContainText('No tasks yet.');
     await page.goto(projectUrl);
     await expect(note).toBeVisible();
@@ -9408,6 +9408,37 @@ print('ready')
     await link.click();
     await expect(page).toHaveURL(/\/projects\/\d+\/$/);
     await expect(page.locator('#project-detail-page h1')).toHaveText('API Migration');
+  });
+
+  test('project plan lines milestones up in date order with the tasks leading to each', async ({ appPage: page }) => {
+    const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
+    const spikeStart = await page.locator('.bar', { hasText: 'Spike on auth changes' }).getAttribute('data-start');
+    // An earlier milestone with no tasks: still on the line, and first.
+    expect(await postForm(page, `/projects/${projectId}/milestones/`, { date: spikeStart })).toBe(200);
+    await page.goto(`/projects/${projectId}/?tab=plan`);
+    const timeline = page.getByRole('region', { name: 'Tasks leading to each milestone' });
+    const stages = timeline.locator('.plan-stage');
+    await expect(stages.locator('.plan-milestone h2')).toHaveText(['New milestone', 'v2 API beta']);
+    await expect(stages.nth(0).locator('.plan-milestone time')).toHaveAttribute('datetime', spikeStart);
+    await expect(stages.nth(0)).toContainText('No tasks linked yet.');
+    await expect(stages.nth(0).locator('[data-task-id]')).toHaveCount(0);
+    const beta = stages.nth(1);
+    await expect(beta).toHaveAttribute('data-milestone-id', /^\d+$/);
+    await expect(beta.locator('.plan-milestone')).toContainText('v2 API beta readiness checkpoint.');
+    await expect(beta.locator('.plan-column [data-task-id]')).toHaveCount(1);
+    await expect(beta.getByRole('link', { name: 'Cutover and deprecation', exact: true })).toBeVisible();
+    await expect(beta.locator('[data-status]')).toHaveAttribute('data-status', 'planned');
+    // Tasks on no milestone get their own row below the line.
+    const unlinked = page.getByRole('region', { name: 'No milestone', exact: true });
+    await expect(unlinked.locator('[data-task-id]')).toHaveCount(2);
+    await expect(unlinked.getByRole('link', { name: 'Spike on auth changes', exact: true })).toBeVisible();
+    await expect(unlinked.getByRole('link', { name: 'Migrate /users endpoints', exact: true })).toBeVisible();
+    await expect(unlinked).toContainText('Alex Chen');
+    const timelineBox = await timeline.boundingBox();
+    const unlinkedBox = await unlinked.boundingBox();
+    expect(unlinkedBox.y).toBeGreaterThanOrEqual(timelineBox.y + timelineBox.height);
+    // Each task appears exactly once.
+    await expect(page.locator('.project-plan [data-task-id]')).toHaveCount(3);
   });
 
   test('project detail is workspace-scoped and handles empty projects', async ({ appPage: page }) => {

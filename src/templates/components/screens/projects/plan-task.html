@@ -1,0 +1,13 @@
+{% load i18n %}
+<c-vars task />
+<article class="plan-task" data-task-id="{{ task.id }}">
+  <div class="plan-task-head">
+    <a class="link link-hover" href="{% url 'task_detail' task.id %}">{{ task.title }}</a>
+    <span class="badge badge-sm whitespace-nowrap{% if task.status_value == 'in_progress' %} badge-neutral{% elif task.status_value == 'planned' %} badge-outline{% else %} badge-ghost{% endif %}" data-status="{{ task.status_value }}">{{ task.status_label }}</span>
+  </div>
+  {% if task.description %}<p class="plan-task-description">{{ task.description }}</p>{% endif %}
+  <div class="plan-task-meta">
+    <span><time datetime="{{ task.start|date:'Y-m-d' }}">{{ task.start|date:"d.m.Y" }}</time> – <time datetime="{{ task.end|date:'Y-m-d' }}" title="{% trans 'End (exclusive)' %}">{{ task.end|date:"d.m.Y" }}</time></span>
+    <span>{% for person in task.assignees.all %}{{ person.name }}{% if not forloop.last %}, {% endif %}{% empty %}<span class="italic text-base-content/50">{% trans "Nobody assigned" %}</span>{% endfor %}</span>
+  </div>
+</article>

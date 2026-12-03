@@ -1103,8 +1103,8 @@ surface ProjectPlan {
 
     @guarantee MilestonesInDateOrder
         -- Milestones are listed by date, earliest first, including those
-        -- without tasks; the "No milestone" group comes last and is shown
-        -- only when it has tasks.
+        -- without tasks; the "No milestone" group comes after all of them
+        -- and is shown only when it has tasks.
 
     @guarantee EveryTaskOnce
         -- Each of the project's tasks appears exactly once: under its
