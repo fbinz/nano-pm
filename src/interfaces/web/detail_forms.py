@@ -47,6 +47,11 @@ class TaskDetailForm(DetailForm):
         label=_("Milestone"), queryset=Milestone.objects.none(), required=False,
         empty_label=_("No milestone"),
     )
+    reason = forms.CharField(
+        label=_("Reason for moving the milestone"), required=False, max_length=500,
+        widget=forms.Textarea(attrs={"rows": 2}),
+        help_text=_("Needed when this change moves a milestone that requires a reason."),
+    )
 
     def __init__(self, *args, task, workspace, led_projects=None, **kwargs):
         self.task = task
@@ -67,7 +72,6 @@ class TaskDetailForm(DetailForm):
         self.fields["assignee_ids"].queryset = Person.objects.filter(workspace=workspace).order_by("name", "id")
         self.fields["milestone_id"].queryset = (
             Milestone.objects.filter(project__workspace=workspace)
-            .filter(Q(task__isnull=True) | Q(task=task))
             .select_related("project").order_by("project__order", "date", "id")
         )
 
@@ -77,8 +81,18 @@ class TaskDetailForm(DetailForm):
         if start and end and end <= start:
             self.add_error("end", _("End must be after start."))
         project, milestone = data.get("project_id"), data.get("milestone_id")
-        if project and milestone and milestone.task_id != self.task.id and milestone.project_id != project.id:
-            self.add_error("milestone_id", _("Choose a milestone from the selected project."))
+        if project and milestone and milestone.project_id != project.id:
+            if milestone.id == self.task.milestone_id:
+                # Moving the task to another project takes it off its milestone.
+                data["milestone_id"] = milestone = None
+            else:
+                self.add_error("milestone_id", _("Choose a milestone from the selected project."))
+        if (
+            milestone and milestone.project_id == getattr(project, "id", None) and end and milestone.require_move_reason and end > milestone.date
+            and len(data.get("reason", "").strip()) < 3
+        ):
+            self.add_error("reason", _("This change moves “%(milestone)s”, which needs a reason. Give one of at least three characters.")
+                           % {"milestone": milestone.title})
         return data
 
 

@@ -135,10 +135,14 @@ class TaskUpdate(ObjectChange, kw_only=True):
     project_id: ID = UNSET
     assignee_ids: IDs = UNSET
     milestone_id: ID | None = UNSET
+    # Needed when this change moves a milestone that only moves with a reason.
+    move_reason: Annotated[str, msgspec.Meta(max_length=500)] = ""
 
 
 class MoveTask(ObjectChange, kw_only=True):
     new_start: date
+    # Needed when this change moves a milestone that only moves with a reason.
+    move_reason: Annotated[str, msgspec.Meta(max_length=500)] = ""
 
 
 class Target(Empty, kw_only=True):
@@ -149,6 +153,8 @@ class Target(Empty, kw_only=True):
 class MoveTasks(Mutation, kw_only=True):
     targets: Annotated[list[Target], msgspec.Meta(min_length=1, max_length=100)]
     delta_days: Annotated[int, msgspec.Meta(ge=-3650, le=3650)]
+    # Needed when this change moves a milestone that only moves with a reason.
+    move_reason: Annotated[str, msgspec.Meta(max_length=500)] = ""
 
 
 class MilestonePage(Page, kw_only=True):
@@ -164,7 +170,6 @@ class MilestoneCreate(Mutation, kw_only=True):
     title: Name
     date: Date
     description: Text = ""
-    task_id: ID | None = None
     require_move_reason: bool = False
 
 
@@ -173,7 +178,6 @@ class MilestoneUpdate(ObjectChange, kw_only=True):
     description: Text = UNSET
     date: Date = UNSET
     project_id: ID = UNSET
-    task_id: ID | None = UNSET
     require_move_reason: bool = UNSET
     move_reason: Annotated[str, msgspec.Meta(max_length=500)] = ""
 

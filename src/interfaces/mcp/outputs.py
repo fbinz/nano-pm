@@ -46,7 +46,7 @@ class Task(Revision):
 class Milestone(Revision):
     id: int
     project_id: int
-    task_id: int | None
+    task_ids: list[int]
     title: str
     date: str
     require_move_reason: bool

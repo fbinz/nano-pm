@@ -10,12 +10,14 @@ cases.
 from django.db import transaction
 
 from data.models import Dependency, Task
-from actions.sync_milestones import sync_linked_milestones
+from actions.sync_milestones import push_milestones
 
 
 @transaction.atomic
-def cascade_workspace(workspace, *, actor=None, exclude_notifications=()) -> set[int]:
-    """Apply auto-cascade across every task in ``workspace``.
+def cascade_workspace(workspace, *, actor=None, direct_task_ids=(), move_reason="") -> set[int]:
+    """Apply auto-cascade across every task in ``workspace``, then push
+    milestones out to their tasks (``direct_task_ids`` are the tasks the actor
+    changed; milestones they push carry ``move_reason``).
 
     Returns the set of task ids whose dates were shifted, so the caller can
     re-render only the affected bars.
@@ -58,5 +60,5 @@ def cascade_workspace(workspace, *, actor=None, exclude_notifications=()) -> set
         Task.objects.bulk_update(
             [tasks[tid] for tid in changed], fields=["start", "end"]
         )
-    sync_linked_milestones(workspace, actor=actor, exclude_notifications=exclude_notifications)
+    push_milestones(workspace, actor=actor, direct_task_ids=direct_task_ids, move_reason=move_reason)
     return changed

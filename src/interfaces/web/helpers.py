@@ -271,3 +271,11 @@ def parse_iso(s: str) -> date | None:
         return date.fromisoformat(s)
     except (TypeError, ValueError):
         return None
+
+
+def refused(request: HttpRequest, error):
+    """Restore the chart and say why a change was refused (a ValidationError)."""
+    yield patch_chart(request)
+    yield SSE.patch_elements(render_component(
+        request, "screens/gantt/refused-toast", message=" ".join(error.messages),
+    ))

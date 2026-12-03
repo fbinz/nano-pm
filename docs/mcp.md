@@ -215,7 +215,8 @@ Task dates represent `[start, end)`: the example is a one-day task. Status is de
 from dates and the workspace-local current day; it cannot be set. Dates are ISO
 `YYYY-MM-DD`; end must be strictly after start. Finish-to-start successors may
 start at their predecessor's exclusive end. Cascades only push overlapping
-successors forward and synchronize linked milestone dates.
+successors forward, and push out any milestone that now lies before one of its
+tasks (milestones never move back on their own).
 
 ### Revisions and retry protection
 
@@ -249,17 +250,23 @@ revision. It does not mean automatically overwrite another user's change.
 ### Patches, side effects and errors
 
 Omit unchanged fields. Empty arrays clear assignments/teams/responsibilities.
-Use `milestone_id: null` to unlink a task milestone and `task_id: null` to unlink
-from a milestone; null is rejected for non-nullable fields. Empty descriptions
+A milestone has a list of tasks (`task_ids`) from its own project; each task
+counts toward at most one milestone. Tasks join and leave milestones only from
+the task side: `update_task` with `milestone_id`, or `milestone_id: null` to take
+the task off. Null is rejected for non-nullable fields. Empty descriptions
 clear text. The API does not expose the internal action-layer sentinel ID `0`.
 Invalid/foreign related IDs fail the entire operation, rather than being ignored.
 
 Date changes can cascade within the workspace. Mutation `effects` contain bounded
 changed/deleted task/milestone IDs and counts; use `list_tasks`/`list_milestones`
-for further reads when truncated. A task deletion also deletes its linked
-milestone and dependency edges. Milestone deletion does not delete its task.
-A direct linked-milestone date change resizes the task. Where required, provide
-`move_reason` with at least three trimmed characters.
+for further reads when truncated. A task deletion deletes its dependency edges;
+its milestone keeps its date. Milestone deletion does not delete its tasks.
+A milestone never lies before its tasks: a task ending later pushes it out, and
+`update_milestone` refuses a date before its tasks' latest end (tasks never
+change). A milestone with tasks stays in their project. When a milestone requires
+a move reason, provide `move_reason` (at least three trimmed characters) on
+`update_milestone`, and on `update_task`, `move_task` or `move_tasks` whenever
+the change pushes that milestone; otherwise the call fails with `reason_required`.
 
 Project transfer requires PM and token access in both workspaces. It moves child
 tasks/milestones, preserves internal dependencies, removes cross-project edges and

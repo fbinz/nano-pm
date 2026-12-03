@@ -1,6 +1,6 @@
 {% load i18n %}
 {# Milestone editor — rendered into the right drawer (#drawer-slot). #}
-<c-vars m projects task_options history is_initial="" is_pm="" />
+<c-vars m projects tasks min_date history is_initial="" is_pm="" />
 <div id="drawer-slot">
   <form
     id="milestone-popover"
@@ -21,24 +21,20 @@
       <label class="label" for="milestone-description">{% trans "Description" %}</label>
       <textarea id="milestone-description" class="textarea textarea-sm w-full" name="description" rows="3" required>{{ m.description }}</textarea>
     </fieldset>
-    {% if task_options %}
-      <fieldset id="milestone-task-proposals" class="fieldset">
-        <legend class="label">{% trans "Proposed milestones" %}</legend>
-        <input type="hidden" name="task_id" value="{{ m.task_id|default:'' }}">
-        <div class="deps-list">
-          {% for task in task_options %}
-            <div class="dep-row" data-task-id="{{ task.id }}" data-end="{{ task.end|date:'Y-m-d' }}">
-              <span class="dep-name">{{ task.title }}</span>
-              <button type="button" class="btn btn-xs {% if m.task_id == task.id %}btn-neutral{% else %}btn-outline{% endif %}"
-                      aria-pressed="{% if m.task_id == task.id %}true{% else %}false{% endif %}"
-                      data-connect-label="{% trans 'Connect' %}"
-                      data-connected-label="{% trans 'Connected' %}"
-                      data-on:click="nano.selectMilestoneTaskProposal(el, {{ task.id }}{% if not is_initial %}, true{% endif %})">{% if m.task_id == task.id %}{% trans "Connected" %}{% else %}{% trans "Connect" %}{% endif %}</button>
-            </div>
+    {% if tasks %}
+      <section class="fieldset" aria-labelledby="milestone-tasks-label">
+        <h3 id="milestone-tasks-label" class="label">{% trans "Tasks" %}</h3>
+        <ul class="deps-list" aria-label="{% trans 'Tasks' %}">
+          {% for task in tasks %}
+            <li class="dep-row" data-task-id="{{ task.id }}" data-status="{{ task.status }}">
+              <a class="dep-name link link-hover" href="{% url 'task_detail' task.id %}"
+                 data-on:click__prevent="nano.openTaskPopover({{ task.id }})">{{ task.title }}</a>
+              <span class="text-xs opacity-70">{{ task.start|date:"d.m.Y" }} → {{ task.end|date:"d.m.Y" }} · {{ task.status_label }}</span>
+            </li>
           {% endfor %}
-        </div>
-        <p class="text-xs opacity-70">{% trans "Connecting moves the milestone to the task's end date, and it follows that date from then on." %}</p>
-      </fieldset>
+        </ul>
+        <p class="text-xs opacity-70">{% trans "Add or remove tasks from each task's own editor. The milestone can't move before its last task ends." %}</p>
+      </section>
     {% endif %}
     {% if is_pm %}
       <label id="milestone-require-move-reason" class="milestone-move-reason-setting label cursor-pointer py-2">
@@ -50,11 +46,11 @@
     <div class="row">
       <fieldset class="fieldset">
         <label class="label" for="milestone-date">{% trans "Date" %}</label>
-        <input id="milestone-date" class="input input-sm w-full" type="date" name="date" value="{{ m.date|date:'Y-m-d' }}">
+        <input id="milestone-date" class="input input-sm w-full" type="date" name="date" value="{{ m.date|date:'Y-m-d' }}"{% if tasks %} min="{{ min_date|date:'Y-m-d' }}"{% endif %}>
       </fieldset>
       <fieldset class="fieldset">
         <label class="label" for="milestone-project">{% trans "Project" %}</label>
-        <select id="milestone-project" class="select select-sm w-full" name="project_id">
+        <select id="milestone-project" class="select select-sm w-full" name="project_id"{% if tasks %} disabled title="{% trans 'A milestone with tasks stays in their project.' %}"{% endif %}>
           {% for p in projects %}
             <option value="{{ p.id }}" {% if p.id == m.project_id %}selected{% endif %}>{{ p.name }}</option>
           {% endfor %}

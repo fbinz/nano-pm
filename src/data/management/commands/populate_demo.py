@@ -89,13 +89,13 @@ def _make_task_milestone(project, title, date_offset, today, description=""):
         start=_D(today, date_offset),
         end=_D(today, date_offset + 1),
     )
-    Milestone.objects.create(
+    task.milestone = Milestone.objects.create(
         project=project,
-        task=task,
         title=task.title,
         date=task.end,
         description=description or title,
     )
+    task.save(update_fields=["milestone"])
     return task
 
 

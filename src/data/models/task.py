@@ -36,6 +36,14 @@ class Task(models.Model):
     start = models.DateField()
     end = models.DateField()
     assignees = models.ManyToManyField("data.Person", related_name="tasks", blank=True)
+    # The milestone this task counts toward; always one of its own project.
+    milestone = models.ForeignKey(
+        "data.Milestone",
+        on_delete=models.SET_NULL,
+        related_name="tasks",
+        null=True,
+        blank=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

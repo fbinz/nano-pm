@@ -374,15 +374,15 @@ def get_task(r, p):
     return {"item": view.task(lookup(Task, p.id, r.workspace))}
 
 
-def task_milestone(workspace, milestone_id, project_id, task_id=None):
+def task_milestone(workspace, milestone_id, project_id):
+    """A task counts toward a milestone of its own project."""
     if milestone_id is None:
         return
     milestone = lookup(Milestone, milestone_id, workspace)
     require(
-        milestone.task_id in (None, task_id)
-        and (milestone.project_id == project_id or milestone.task_id == task_id),
+        milestone.project_id == project_id,
         "validation_error",
-        "Milestone is already linked or belongs to a different project.",
+        "Milestone belongs to a different project.",
     )
 
 
@@ -433,12 +433,11 @@ def update_task(r, p):
             r.workspace,
             values["milestone_id"],
             values.get("project_id", obj.project_id),
-            obj.pk,
         )
         if values["milestone_id"] is None:
             values["milestone_id"] = 0
     obj, _ = tasks.update_task(
-        workspace=r.workspace, task_id=obj.pk, actor=r.user, **values
+        workspace=r.workspace, task_id=obj.pk, reason=p.move_reason, actor=r.user, **values
     )
     obj.refresh_from_db()
     return {"item": view.task(obj)}
@@ -461,12 +460,13 @@ def claim_task(r, p):
 
 @tool(s.MoveTask, cap="core.write", mutation=True, scheduling=True)
 def move_task(r, p):
-    """Move a task to a new start while preserving duration; cascade successors and linked milestones."""
+    """Move a task to a new start while preserving duration; cascade successors and push milestones out."""
     obj = lookup(Task, p.id, r.workspace)
     manage_task(r, obj)
     match(p, view.task(obj))
     tasks.move_task(
-        workspace=r.workspace, task_id=obj.pk, new_start=p.new_start, actor=r.user
+        workspace=r.workspace, task_id=obj.pk, new_start=p.new_start,
+        reason=p.move_reason, actor=r.user,
     )
     obj.refresh_from_db()
     return {"item": view.task(obj)}
@@ -485,6 +485,7 @@ def move_tasks(r, p):
         workspace=r.workspace,
         task_ids=[t.id for t in p.targets],
         delta_days=p.delta_days,
+        reason=p.move_reason,
         actor=r.user,
     )
     return {
@@ -499,7 +500,7 @@ def move_tasks(r, p):
     s.ObjectChange, cap="core.write", mutation=True, destructive=True, scheduling=True
 )
 def delete_task(r, p):
-    """Delete a task, its linked milestone and dependency edges."""
+    """Delete a task and its dependency edges; its milestone keeps its date."""
     obj = lookup(Task, p.id, r.workspace)
     manage_task(r, obj)
     match(p, view.task(obj))
@@ -509,7 +510,7 @@ def delete_task(r, p):
 
 @tool(s.MilestonePage)
 def list_milestones(r, p):
-    """List milestone summaries by project, task linkage and date window."""
+    """List milestone summaries by project, one of their tasks, whether they have tasks, and date window."""
     qs = project_filter(
         Milestone.objects.filter(project__workspace=r.workspace).order_by("id"),
         p,
@@ -517,9 +518,9 @@ def list_milestones(r, p):
     )
     if p.task_id:
         lookup(Task, p.task_id, r.workspace)
-        qs = qs.filter(task_id=p.task_id)
+        qs = qs.filter(tasks=p.task_id)
     if p.linked is not None:
-        qs = qs.filter(task__isnull=not p.linked)
+        qs = qs.filter(tasks__isnull=not p.linked).distinct()
     return page(
         r, date_filter(qs, p, "date"), p, lambda obj: view.milestone(obj, False)
     )
@@ -527,35 +528,16 @@ def list_milestones(r, p):
 
 @tool(s.ObjectParams)
 def get_milestone(r, p):
-    """Read milestone details, linkage and move-reason policy; history is in list_activity."""
+    """Read milestone details, its task IDs and move-reason policy; history is in list_activity."""
     return {"item": view.milestone(lookup(Milestone, p.id, r.workspace))}
-
-
-def validate_link(r, task_id, project_id, on, current_id=None, same_end=True):
-    if task_id is None:
-        return None
-    task = lookup(Task, task_id, r.workspace)
-    require(
-        task.project_id == project_id and (task.end == on or not same_end),
-        "validation_error",
-        "Linked task must have the same project and end date."
-        if same_end else "Linked task must be in the same project.",
-    )
-    require(
-        not Milestone.objects.filter(task=task).exclude(pk=current_id).exists(),
-        "validation_error",
-        "Task already has a milestone.",
-    )
-    return task
 
 
 @tool(s.MilestoneCreate, cap="core.write", mutation=True, scheduling=True)
 def create_milestone(r, p):
-    """Create a real milestone, optionally linked to a task with matching project/end date."""
+    """Create a real milestone. Tasks join it from the task side (update_task milestone_id)."""
     lookup(Project, p.project_id, r.workspace)
     if p.require_move_reason:
         require(is_pm(r))
-    validate_link(r, p.task_id, p.project_id, p.date)
     obj = milestones.create_milestone(
         workspace=r.workspace,
         project_id=p.project_id,
@@ -567,7 +549,6 @@ def create_milestone(r, p):
         workspace=r.workspace,
         milestone_id=obj.pk,
         description=p.description,
-        task_id=p.task_id,
         require_move_reason=p.require_move_reason,
         actor=r.user,
     )
@@ -576,53 +557,20 @@ def create_milestone(r, p):
 
 @tool(s.MilestoneUpdate, cap="core.write", mutation=True, scheduling=True)
 def update_milestone(r, p):
-    """Patch a milestone; a linked date change resizes its task. Required move reasons need three characters."""
+    """Patch a milestone. It cannot move before its tasks' latest end and never changes them; a milestone with tasks stays in their project. Required move reasons need three characters."""
     obj = lookup(Milestone, p.id, r.workspace)
     match(p, view.milestone(obj))
-    values = patch(p, "title description date project_id task_id require_move_reason")
+    values = patch(p, "title description date project_id require_move_reason")
     if "require_move_reason" in values:
         require(is_pm(r))
     if "project_id" in values:
         lookup(Project, values["project_id"], r.workspace)
-    if obj.task_id:
-        if "date" in values and values["date"] != obj.date:
-            # Moving a linked milestone resizes its task.
-            manage_task(r, obj.task)
-        require(
-            values.get("project_id", obj.project_id) == obj.project_id,
-            "validation_error",
-            "Move a linked milestone by moving its task's project.",
-        )
-        if "date" in values:
-            require(
-                values["date"] > obj.task.start,
-                "validation_error",
-                "Linked task must retain a positive duration.",
-            )
     if "date" in values and values["date"] != obj.date and obj.require_move_reason:
         require(
             len(p.move_reason.strip()) >= 3,
             "reason_required",
             "Provide a move reason of at least three characters.",
         )
-    if "task_id" in values:
-        # Connecting an existing milestone moves it to the task's end.
-        task = validate_link(
-            r,
-            values["task_id"],
-            values.get("project_id", obj.project_id),
-            values.get("date", obj.date),
-            obj.pk,
-            same_end=False,
-        )
-        if task is not None and task.end != obj.date and obj.require_move_reason:
-            require(
-                len(p.move_reason.strip()) >= 3,
-                "reason_required",
-                "Provide a move reason of at least three characters.",
-            )
-        if values["task_id"] is None:
-            values["task_id"] = 0
     if "date" in values:
         values["on"] = values.pop("date")
     obj = milestones.update_milestone(

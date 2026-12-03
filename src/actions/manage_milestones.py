@@ -1,8 +1,10 @@
 """Write operations for milestones."""
 
-from datetime import date, timedelta
+from datetime import date
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils.translation import gettext as _
 
 from actions.activity import change_set, created_changes, deleted_changes, log_activity, snapshot
 from actions.teams_notifications import (
@@ -13,8 +15,8 @@ from actions.teams_notifications import (
     queue_milestone_notification,
     queue_project_notification,
 )
-from data.models import Milestone, Project, Task
-from actions.auto_cascade import cascade_workspace
+from data.models import Milestone, Project
+from actions.sync_milestones import MilestoneBeforeItsTasks, last_task
 
 
 MILESTONE_FIELDS = ["title", "description", "date", "require_move_reason"]
@@ -25,11 +27,21 @@ def _is_default_created_milestone(milestone: Milestone) -> bool:
     return milestone.title == DEFAULT_MILESTONE_TITLE and not milestone.description.strip()
 
 
-def _milestone_values(milestone: Milestone) -> dict:
+class MilestoneHasTasks(ValidationError):
+    """A milestone with tasks stays in their project."""
+
+    def __init__(self, milestone):
+        self.milestone = milestone
+        super().__init__(_("“%(milestone)s” has tasks, so it stays in their project. Take the tasks off it first.")
+                         % {"milestone": milestone.title})
+
+
+def milestone_values(milestone: Milestone) -> dict:
     values = snapshot(milestone, MILESTONE_FIELDS)
     values["project"] = milestone.project.name
-    if milestone.task_id:
-        values["task"] = milestone.task.title
+    tasks = list(milestone.tasks.order_by("end", "id").values_list("title", flat=True))
+    if tasks:
+        values["tasks"] = tasks
     return values
 
 
@@ -45,7 +57,7 @@ def create_milestone(
         project=proj, title=title.strip() or "Milestone", date=on,
         is_placeholder=title.strip() == DEFAULT_MILESTONE_TITLE,
     )
-    changes = created_changes(_milestone_values(milestone))
+    changes = created_changes(milestone_values(milestone))
     log_activity(
         workspace=workspace,
         actor=actor,
@@ -72,71 +84,42 @@ def update_milestone(
     description: str | None = None,
     on: date | None = None,
     project_id: int | None = None,
-    task_id: int | None = None,
     require_move_reason: bool | None = None,
     move_reason: str | None = None,
     actor=None,
 ) -> Milestone | None:
+    """Edit a milestone. Moving it never changes its tasks: it cannot go before
+    their latest end (MilestoneBeforeItsTasks), and a milestone with tasks
+    stays in their project (MilestoneHasTasks)."""
     try:
-        m = Milestone.objects.select_related("project", "task").get(
+        m = Milestone.objects.select_related("project").get(
             id=milestone_id, project__workspace=workspace
         )
     except Milestone.DoesNotExist:
         return None
     before_project = m.project
     notification_before = milestone_snapshot(m)
-    before = _milestone_values(m)
+    before = milestone_values(m)
+    if on is not None and on != m.date:
+        last = last_task(m)
+        if last is not None and on < last.end:
+            raise MilestoneBeforeItsTasks(m, last)
+        m.date = on
+    if project_id is not None and project_id != m.project_id:
+        if m.tasks.exists():
+            raise MilestoneHasTasks(m)
+        new_project = Project.objects.filter(id=project_id, workspace=workspace).first()
+        if new_project is not None:
+            m.project = new_project
     if require_move_reason is not None:
         m.require_move_reason = require_move_reason
-    if m.task_id:
-        task = m.task
-        if title is not None:
-            m.title = title.strip() or m.title
-        if description is not None:
-            m.description = description.strip()
-        if on is not None:
-            task.end = max(on, task.start + timedelta(days=1))
-            task.save(update_fields=["end"])
-        m.project = task.project
-        m.date = task.end
-        m.save(update_fields=[
-            "project", "title", "description", "date", "require_move_reason", "updated_at",
-        ])
-        if on is not None:
-            cascade_workspace(workspace, actor=actor, exclude_notifications=(m.id,))
-    else:
-        if title is not None:
-            m.title = title.strip() or m.title
-        if description is not None:
-            m.description = description
-        if on is not None:
-            m.date = on
-        if project_id is not None:
-            try:
-                new_proj = Project.objects.get(id=project_id, workspace=workspace)
-                m.project = new_proj
-            except Project.DoesNotExist:
-                pass
-        m.save()
-    if task_id is not None:
-        if task_id == 0:
-            if m.task_id is not None:
-                m.task = None
-                m.save(update_fields=["task", "updated_at"])
-        else:
-            # Connecting from the milestone side moves the milestone to the
-            # task's end, as connecting from the task side does.
-            task = Task.objects.filter(
-                id=task_id,
-                project=m.project,
-                milestone__isnull=True,
-            ).first()
-            if task is not None:
-                m.task = task
-                m.date = task.end
-                m.save(update_fields=["task", "date", "updated_at"])
-    m = Milestone.objects.select_related("project", "task").get(id=m.id)
-    after = _milestone_values(m)
+    if title is not None:
+        m.title = title.strip() or m.title
+    if description is not None:
+        m.description = description
+    m.save()
+    m = Milestone.objects.select_related("project").get(id=m.id)
+    after = milestone_values(m)
     changes = change_set(before, after)
     if before_project.id != m.project_id:
         changes["project"] = {"from": before_project.name, "to": m.project.name}
@@ -179,7 +162,7 @@ def delete_milestone(*, workspace, milestone_id: int, actor=None) -> bool:
     ).select_related("project").first()
     if milestone is None:
         return False
-    values = _milestone_values(milestone)
+    values = milestone_values(milestone)
     changes = deleted_changes(values)
     label = milestone.title
     entity_id = milestone.id

@@ -8,6 +8,7 @@
   data-project-id="{{ bar.project_id }}"
   data-start="{{ bar.start_iso }}"
   data-end="{{ bar.end_iso }}"
+  {% if bar.milestone_id %}data-milestone-id="{{ bar.milestone_id }}" data-milestone-title="{{ bar.milestone_title }}" data-milestone-date="{{ bar.milestone_date_iso }}" data-milestone-guarded="{{ bar.milestone_guarded|yesno:'true,false' }}"{% endif %}
   data-on:mousedown="evt.target.closest('[data-task-id]') && nano.barMouseDown(evt, {{ bar.id }})"
   title="{{ bar.title }}  {{ bar.start_iso }} → {{ bar.end_iso }}"
 >

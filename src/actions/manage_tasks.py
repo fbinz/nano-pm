@@ -7,7 +7,8 @@ from django.db import transaction
 from data.models import Project, Task, Person, Milestone
 from actions.activity import record_cascade, change_set, created_changes, deleted_changes, log_activity, snapshot
 from actions.auto_cascade import cascade_workspace
-from actions.manage_milestones import delete_milestone
+from actions.manage_milestones import milestone_values
+from actions.sync_milestones import require_push_reason
 
 
 TASK_FIELDS = ["title", "description", "start", "end"]
@@ -34,39 +35,29 @@ def _task_values(task: Task) -> dict:
     return values
 
 
-def _set_task_milestone(task: Task, milestone_id: int | None) -> None:
-    """Connect a task to an existing milestone; never create or delete one."""
+def _set_task_milestone(task: Task, milestone_id: int | None, *, workspace, actor) -> None:
+    """Put a task on a milestone of its project, or take it off (0). Never
+    creates or deletes milestones; both milestones' histories record it."""
     if milestone_id is None:
         return
-
-    current = Milestone.objects.filter(task=task).first()
-    if milestone_id == 0:
-        if current is not None:
-            current.task = None
-            current.save(update_fields=["task", "updated_at"])
+    selected = None
+    if milestone_id:
+        selected = Milestone.objects.filter(id=milestone_id, project=task.project).first()
+        if selected is None:
+            return
+    current = task.milestone
+    if (current.id if current else None) == (selected.id if selected else None):
         return
-
-    selected = (
-        Milestone.objects.filter(
-            id=milestone_id,
-            project__workspace=task.project.workspace,
+    touched = [m for m in (current, selected) if m is not None]
+    before = {m.id: milestone_values(m) for m in touched}
+    task.milestone = selected
+    task.save(update_fields=["milestone"])
+    for milestone in touched:
+        log_activity(
+            workspace=workspace, actor=actor, action="milestone.updated", entity=milestone,
+            changes=change_set(before[milestone.id], milestone_values(milestone)),
+            skip_empty_changes=True,
         )
-        .select_related("project")
-        .first()
-    )
-    if selected is None:
-        return
-    if selected.task_id not in (None, task.id):
-        return
-    if selected.task_id is None and selected.project_id != task.project_id:
-        return
-
-    if current is not None and current.id != selected.id:
-        current.task = None
-        current.save(update_fields=["task", "updated_at"])
-    selected.task = task
-    # Date/project are synchronized after cascading, with notification capture.
-    selected.save(update_fields=["task", "updated_at"])
 
 
 @transaction.atomic
@@ -114,10 +105,11 @@ def update_task(
     project_id: int | None = None,
     assignee_ids: list[int] | None = None,
     milestone_id: int | None = None,
+    reason: str = "",
     actor=None,
 ) -> tuple[Task | None, set[int]]:
     try:
-        t = Task.objects.select_related("project").prefetch_related("assignees").get(
+        t = Task.objects.select_related("project", "milestone").prefetch_related("assignees").get(
             id=task_id, project__workspace=workspace
         )
     except Task.DoesNotExist:
@@ -138,7 +130,11 @@ def update_task(
         if new_proj is not None:
             t.project = new_proj
     t.save()
-    _set_task_milestone(t, milestone_id)
+    # A task leaving its project leaves its milestone.
+    if t.milestone is not None and t.milestone.project_id != t.project_id:
+        _set_task_milestone(t, 0, workspace=workspace, actor=actor)
+    _set_task_milestone(t, milestone_id, workspace=workspace, actor=actor)
+    require_push_reason([(t, t.end)], reason)
     if assignee_ids is not None:
         valid_ids = list(
             Person.objects.filter(id__in=assignee_ids, workspace=workspace).values_list(
@@ -156,7 +152,7 @@ def update_task(
         changes=changes,
         skip_empty_changes=True,
     )
-    cascaded = cascade_workspace(workspace, actor=actor)
+    cascaded = cascade_workspace(workspace, actor=actor, direct_task_ids={t.id}, move_reason=reason)
     record_cascade(event, cascaded)
     return t, cascaded
 
@@ -169,9 +165,7 @@ def delete_task(*, workspace, task_id: int, actor=None) -> bool:
     values = _task_values(task)
     label = task.title
     entity_id = task.id
-    linked = getattr(task, "milestone", None)
-    if linked is not None:
-        delete_milestone(workspace=workspace, milestone_id=linked.id, actor=actor)
+    # Its milestone only loses it from its list and keeps its date.
     task.delete()
     log_activity(
         workspace=workspace,
@@ -186,10 +180,10 @@ def delete_task(*, workspace, task_id: int, actor=None) -> bool:
 
 
 @transaction.atomic
-def move_task(*, workspace, task_id: int, new_start: date, actor=None) -> tuple[Task | None, set[int]]:
+def move_task(*, workspace, task_id: int, new_start: date, reason: str = "", actor=None) -> tuple[Task | None, set[int]]:
     """Slide a task by setting a new start date; preserves duration."""
     try:
-        t = Task.objects.select_related("project").get(
+        t = Task.objects.select_related("project", "milestone").get(
             id=task_id, project__workspace=workspace
         )
     except Task.DoesNotExist:
@@ -198,6 +192,7 @@ def move_task(*, workspace, task_id: int, new_start: date, actor=None) -> tuple[
     duration = t.end - t.start
     t.start = new_start
     t.end = new_start + duration
+    require_push_reason([(t, t.end)], reason)
     t.save(update_fields=["start", "end"])
     changes = change_set(before, snapshot(t, ["start", "end"]))
     event = log_activity(
@@ -208,25 +203,27 @@ def move_task(*, workspace, task_id: int, new_start: date, actor=None) -> tuple[
         changes=changes,
         skip_empty_changes=True,
     )
-    cascaded = cascade_workspace(workspace, actor=actor)
+    cascaded = cascade_workspace(workspace, actor=actor, direct_task_ids={t.id}, move_reason=reason)
     record_cascade(event, cascaded)
     return t, cascaded
 
 
 @transaction.atomic
 def move_many_tasks(
-    *, workspace, task_ids: list[int], delta_days: int, actor=None
+    *, workspace, task_ids: list[int], delta_days: int, reason: str = "", actor=None
 ) -> tuple[list[Task], set[int]]:
     """Shift every task in `task_ids` by `delta_days` (preserves duration);
     runs auto_cascade once at the end so successor pushes happen as a batch."""
     delta = timedelta(days=delta_days)
     tasks = list(
-        Task.objects.filter(id__in=task_ids, project__workspace=workspace)
+        Task.objects.filter(id__in=task_ids, project__workspace=workspace).select_related("milestone")
     )
     before = {t.id: snapshot(t, ["start", "end"]) for t in tasks}
     for t in tasks:
         t.start = t.start + delta
         t.end = t.end + delta
+    # One reason covers every guarded milestone the selection pushes.
+    require_push_reason([(t, t.end) for t in tasks], reason)
     event = None
     if tasks:
         Task.objects.bulk_update(tasks, ["start", "end"])
@@ -244,21 +241,22 @@ def move_many_tasks(
                 "task_titles": [t.title for t in tasks],
             },
         )
-    cascaded = cascade_workspace(workspace, actor=actor)
+    cascaded = cascade_workspace(workspace, actor=actor, direct_task_ids={t.id for t in tasks}, move_reason=reason)
     record_cascade(event, cascaded)
     return tasks, cascaded
 
 
 @transaction.atomic
-def resize_end(*, workspace, task_id: int, new_end: date, actor=None) -> tuple[Task | None, set[int]]:
+def resize_end(*, workspace, task_id: int, new_end: date, reason: str = "", actor=None) -> tuple[Task | None, set[int]]:
     try:
-        t = Task.objects.select_related("project").get(
+        t = Task.objects.select_related("project", "milestone").get(
             id=task_id, project__workspace=workspace
         )
     except Task.DoesNotExist:
         return None, set()
     before = snapshot(t, ["end"])
     t.end = max(new_end, _min_end(t.start))
+    require_push_reason([(t, t.end)], reason)
     t.save(update_fields=["end"])
     event = log_activity(
         workspace=workspace,
@@ -268,7 +266,7 @@ def resize_end(*, workspace, task_id: int, new_end: date, actor=None) -> tuple[T
         changes=change_set(before, snapshot(t, ["end"])),
         skip_empty_changes=True,
     )
-    cascaded = cascade_workspace(workspace, actor=actor)
+    cascaded = cascade_workspace(workspace, actor=actor, direct_task_ids={t.id}, move_reason=reason)
     record_cascade(event, cascaded)
     return t, cascaded
 

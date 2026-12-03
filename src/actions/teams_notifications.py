@@ -349,7 +349,6 @@ def milestone_snapshot(milestone: Milestone) -> dict:
         "title": milestone.title, "description": milestone.description,
         "date": milestone.date.isoformat(), "project": milestone.project.name,
         "project_key": milestone.project_id,
-        "task": milestone.task.title if milestone.task_id else "",
     }
 
 

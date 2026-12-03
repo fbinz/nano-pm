@@ -8,6 +8,8 @@ from functools import wraps
 import msgspec
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
+
+from actions.sync_milestones import MoveReasonRequired
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
@@ -175,6 +177,8 @@ def tool(
                     return result
             except ToolError:
                 raise
+            except MoveReasonRequired as exc:
+                fail("reason_required", " ".join(exc.messages))
             except ValidationError as exc:
                 fail("validation_error", " ".join(exc.messages))
             except PermissionDenied:

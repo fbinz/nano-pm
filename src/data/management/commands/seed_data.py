@@ -108,10 +108,11 @@ class Command(BaseCommand):
             start=D(11), end=D(23),
         )
         t3.assignees.set([sam])
-        Milestone.objects.create(
-            project=p1, task=t3, title="v2 API beta", date=t3.end,
+        t3.milestone = Milestone.objects.create(
+            project=p1, title="v2 API beta", date=t3.end,
             description="v2 API beta readiness checkpoint.",
         )
+        t3.save(update_fields=["milestone"])
 
         # Project 2: Onboarding revamp
         t4 = Task.objects.create(
@@ -129,10 +130,11 @@ class Command(BaseCommand):
             start=D(19), end=D(29),
         )
         t6.assignees.set([riley])
-        Milestone.objects.create(
-            project=p2, task=t6, title="Soft launch", date=t6.end,
+        t6.milestone = Milestone.objects.create(
+            project=p2, title="Soft launch", date=t6.end,
             description="Soft launch readiness checkpoint.",
         )
+        t6.save(update_fields=["milestone"])
 
         # Project 3: Infra hardening
         t7 = Task.objects.create(

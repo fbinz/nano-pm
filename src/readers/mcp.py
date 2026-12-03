@@ -62,12 +62,12 @@ def project(obj, detail=True):
     children = [
         list(
             obj.tasks.order_by("id").values_list(
-                "id", "title", "description", "start", "end", "assignees__id"
+                "id", "title", "description", "start", "end", "assignees__id", "milestone_id"
             )
         ),
         list(
             obj.milestones.order_by("id").values_list(
-                "id", "date", "task_id", "require_move_reason"
+                "id", "date", "require_move_reason"
             )
         ),
         list(obj.journal.order_by("id").values_list("id", "resolved_at")),
@@ -87,8 +87,8 @@ def task(obj, detail=True):
         obj.assignees.order_by("id").values_list("id", flat=True)
     )
     data["status"] = status_for_dates(obj.start, obj.end, timezone.localdate())
-    linked = Milestone.objects.filter(task=obj).first()
-    data["milestone_id"] = linked.pk if linked else None
+    linked = obj.milestone
+    data["milestone_id"] = obj.milestone_id
     dependencies = list(
         Dependency.objects.filter(predecessor=obj).values_list(
             "successor_id", flat=True
@@ -112,8 +112,9 @@ def task(obj, detail=True):
 
 def milestone(obj, detail=True):
     result = dto(
-        fields(obj, "id project_id task_id title description date require_move_reason")
+        fields(obj, "id project_id title description date require_move_reason")
     )
+    result["task_ids"] = list(obj.tasks.order_by("id").values_list("id", flat=True))
     if not detail:
         result.pop("description")
     return result
@@ -310,14 +311,14 @@ def schedule_state(workspace):
         "tasks": {
             row[0]: row[1:]
             for row in Task.objects.filter(project__workspace=workspace).values_list(
-                "id", "start", "end", "project_id"
+                "id", "start", "end", "project_id", "milestone_id"
             )
         },
         "milestones": {
             row[0]: row[1:]
             for row in Milestone.objects.filter(
                 project__workspace=workspace
-            ).values_list("id", "date", "task_id", "project_id")
+            ).values_list("id", "date", "project_id")
         },
     }
 

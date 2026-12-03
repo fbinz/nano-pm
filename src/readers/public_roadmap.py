@@ -159,15 +159,12 @@ def get_public_roadmap(token: str, user=None, browser_key_hash=None) -> PublicRo
             ),
             Prefetch(
                 "milestones",
-                queryset=Milestone.objects.select_related("task").order_by("date", "id"),
+                queryset=Milestone.objects.order_by("date", "id"),
             )
         )
     )
     # Build only shared grid geometry, without private task/people/dependency VMs.
-    milestone_dates = [
-        m.task.end if m.task is not None else m.date
-        for p in projects for m in p.milestones.all()
-    ]
+    milestone_dates = [m.date for p in projects for m in p.milestones.all()]
     earliest = min(milestone_dates, default=today)
     latest = max(milestone_dates, default=today)
     chart_start = min(today, earliest) - timedelta(days=7)
@@ -186,8 +183,7 @@ def get_public_roadmap(token: str, user=None, browser_key_hash=None) -> PublicRo
         milestones = []
         lane_ends = []
         for milestone_index, milestone in enumerate(project.milestones.all(), start=1):
-            task = milestone.task
-            milestone_date = task.end if task is not None else milestone.date
+            milestone_date = milestone.date
             relative_date = _relative_date_label(milestone_date, today)
             title = milestone.title
             x = (milestone_date - chart_start).days * chart.px_per_day

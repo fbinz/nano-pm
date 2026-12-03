@@ -87,6 +87,59 @@
   // ---------------------------------------------------------------------- //
   // Bar move (drag the bar body)                                           //
   // ---------------------------------------------------------------------- //
+  // A direct task change that ends a task after its milestone pushes the
+  // milestone out. If that milestone only moves with a reason, ask first;
+  // the reason travels with the task change. Returns true when it prompted.
+  function promptForPushedMilestone(bars, newEnds, send, restore) {
+    const index = bars.findIndex((bar, i) => bar.dataset.milestoneGuarded === 'true'
+      && newEnds[i] > bar.dataset.milestoneDate);
+    if (index < 0) return false;
+    const bar = bars[index];
+    const latest = newEnds
+      .filter((end, i) => bars[i].dataset.milestoneId === bar.dataset.milestoneId)
+      .sort().at(-1);
+    showMilestoneMovePrompt({
+      milestoneId: bar.dataset.milestoneId,
+      title: bar.dataset.milestoneTitle || '',
+      originalDate: bar.dataset.milestoneDate,
+      newDate: latest,
+      requireReason: true,
+      restore,
+      onConfirm: reason => send(reason),
+    });
+    return true;
+  }
+
+  function parseDate(iso) {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  }
+
+  // The task drawer asks for a reason before a save that pushes a guarded
+  // milestone; the confirmed reason is submitted with the form.
+  function taskFormReady(form) {
+    if (form.dataset.reasonConfirmed === 'true') {
+      delete form.dataset.reasonConfirmed;
+      return true;
+    }
+    const option = form.querySelector('#task-milestone-select option:checked');
+    const end = form.elements.end?.value;
+    if (!option?.value || option.dataset.guarded !== 'true' || !end || end <= option.dataset.date) return true;
+    showMilestoneMovePrompt({
+      milestoneId: option.value,
+      title: option.textContent.trim(),
+      originalDate: option.dataset.date,
+      newDate: end,
+      requireReason: true,
+      onConfirm: reason => {
+        form.elements.reason.value = reason;
+        form.dataset.reasonConfirmed = 'true';
+        form.requestSubmit();
+      },
+    });
+    return false;
+  }
+
   function barMouseDown(evt, taskId) {
     if (evt.button !== 0) return;
     // Don't move if mousedown landed on a child handle.
@@ -164,13 +217,19 @@
         return;
       }
       const dxDays = Math.round((ev.clientX - startX) / ppd);
-      if (isMulti) {
-        commit(`/tasks/move-many/`, {
-          task_ids: dragIds.join(','), delta_days: dxDays,
-        });
-      } else {
-        commit(`/tasks/${taskId}/move/`, { start: fmt(addDays(startDate, dxDays)) });
-      }
+      const send = reason => {
+        const extra = reason ? { reason } : {};
+        if (isMulti) {
+          commit(`/tasks/move-many/`, {
+            task_ids: dragIds.join(','), delta_days: dxDays, ...extra,
+          });
+        } else {
+          commit(`/tasks/${taskId}/move/`, { start: fmt(addDays(startDate, dxDays)), ...extra });
+        }
+      };
+      const newEnds = dragBars.map(b => fmt(addDays(parseDate(b.dataset.end), dxDays)));
+      const restore = () => dragBars.forEach(b => { b.style.left = origLefts.get(b) + 'px'; });
+      if (!promptForPushedMilestone(dragBars, newEnds, send, restore)) send('');
     }
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
@@ -204,7 +263,9 @@
       const dxDays = Math.round((ev.clientX - startX) / ppd);
       if (dxDays === 0) return;
       const newEnd = fmt(addDays(origEnd, dxDays));
-      commit(`/tasks/${taskId}/resize/end/`, { end: newEnd });
+      const send = reason => commit(`/tasks/${taskId}/resize/end/`, reason ? { end: newEnd, reason } : { end: newEnd });
+      const restore = () => { bar.style.width = origWidth + 'px'; };
+      if (!promptForPushedMilestone([bar], [newEnd], send, restore)) send('');
     }
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
@@ -744,7 +805,7 @@
     textarea.focus();
   }
 
-  async function showMilestoneMovePrompt({ milestoneId, title, originalDate, newDate, requireReason, data, restore }) {
+  async function showMilestoneMovePrompt({ milestoneId, title, originalDate, newDate, requireReason, data, restore, onConfirm }) {
     const dialog = milestoneMoveDialog();
     if (!dialog) return;
     const [oy, om, od] = originalDate.split('-').map(Number);
@@ -755,7 +816,7 @@
     const unit = absDays === 1 ? _('day') : _('days');
     const direction = days > 0 ? _('later') : _('earlier');
 
-    pendingMilestoneMove = { milestoneId, data, restore, requireReason };
+    pendingMilestoneMove = { milestoneId, data, restore, requireReason, onConfirm };
     dialog.querySelector('[data-milestone-title]').textContent = title;
     dialog.querySelector('[data-original-date]').textContent = displayDate(originalDate);
     dialog.querySelector('[data-new-date]').textContent = displayDate(newDate);
@@ -795,6 +856,10 @@
     pendingMilestoneMove = null;
     const dialog = milestoneMoveDialog();
     if (dialog?.open) dialog.close();
+    if (pending.onConfirm) {
+      pending.onConfirm(reason);
+      return;
+    }
     const { _update: isUpdate, ...data } = pending.data;
     commit(`/milestones/${pending.milestoneId}/${isUpdate ? 'update' : 'move'}/`, {
       ...data,
@@ -802,33 +867,11 @@
     });
   }
 
-  function selectMilestoneTaskProposal(button, taskId, saveImmediately = false) {
-    const proposals = button.closest('#milestone-task-proposals');
-    const input = proposals?.querySelector('input[name="task_id"]');
-    if (!input) return;
-    const selectedId = String(taskId);
-    input.value = input.value === selectedId ? '' : selectedId;
-    proposals.querySelectorAll('button[aria-pressed]').forEach(candidate => {
-      const selected = candidate === button && input.value === selectedId;
-      candidate.setAttribute('aria-pressed', selected ? 'true' : 'false');
-      candidate.classList.toggle('btn-neutral', selected);
-      candidate.classList.toggle('btn-outline', !selected);
-      candidate.textContent = selected
-        ? candidate.dataset.connectedLabel
-        : candidate.dataset.connectLabel;
-    });
-    if (saveImmediately) submitMilestoneForm(button.form);
-  }
-
   function submitMilestoneForm(form) {
     const values = Object.fromEntries(new FormData(form).entries());
     delete values.csrfmiddlewaretoken;
     const originalDate = form.dataset.originalDate;
-    // Connecting a task moves the milestone to that task's end date.
-    const connected = values.task_id
-      ? form.querySelector(`#milestone-task-proposals [data-task-id="${values.task_id}"]`)
-      : null;
-    const newDate = connected?.dataset.end || values.date;
+    const newDate = values.date;
     const requireReasonCheckbox = form.elements.require_move_reason;
     const requireReason = form.dataset.requiresMoveReason === 'true'
       || Boolean(requireReasonCheckbox?.checked);
@@ -851,7 +894,7 @@
     commit(`/milestones/${form.dataset.milestoneId}/update/`, values);
   }
 
-  function milestoneMouseDown(evt, milestoneId, taskId) {
+  function milestoneMouseDown(evt, milestoneId) {
     if (evt.button !== 0) return;
     evt.preventDefault();
     evt.stopPropagation();
@@ -867,11 +910,16 @@
     const label = target.nextElementSibling;
     const origLabelLeft = (label && label.classList.contains('milestone-label'))
       ? parseFloat(label.style.left) : null;
+    // A milestone never moves before its latest task end: the drag stops there.
+    const minDays = target.dataset.minDate
+      ? Math.round((parseDate(target.dataset.minDate) - origDateObj) / ONE_DAY)
+      : -Infinity;
+    const clampDays = dx => Math.max(dx, minDays);
     let moved = false;
 
     function onMove(ev) {
       const dxPx = ev.clientX - startX;
-      const dxDays = Math.round(dxPx / ppd);
+      const dxDays = clampDays(Math.round(dxPx / ppd));
       if (Math.abs(ev.clientX - startX) > 3 || Math.abs(ev.clientY - startY) > 3) {
         moved = true;
       }
@@ -887,7 +935,7 @@
         openMilestonePopover(milestoneId);
         return;
       }
-      const dxDays = Math.round((ev.clientX - startX) / ppd);
+      const dxDays = clampDays(Math.round((ev.clientX - startX) / ppd));
       if (dxDays === 0) return;
       const newDate = fmt(addDays(origDateObj, dxDays));
       const requireReason = target.dataset.requiresMoveReason === 'true';
@@ -1283,7 +1331,7 @@
     barMouseDown, resizeStart, resizeEnd, depHandle,
     projectRowMouseDown, milestoneMouseDown,
     syncMilestoneMoveReason, chooseMilestoneMoveReason,
-    cancelMilestoneMove, confirmMilestoneMove, selectMilestoneTaskProposal,
+    cancelMilestoneMove, confirmMilestoneMove, taskFormReady,
     submitMilestoneForm, sidebarResizeStart,
     openTaskPopover, openProjectPopover, openMilestonePopover, focusTask, addMilestone,
     setCreationMode, cancelCreationMode,

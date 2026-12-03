@@ -7,9 +7,10 @@
     class="popover"
     data-initial="{{ is_initial|yesno:'true,false' }}"
     data-discard-url="/tasks/{{ task.id }}/delete/"
-    data-on:submit__prevent="@post('/tasks/{{ task.id }}/update/', { contentType: 'form' })"
+    data-on:submit__prevent="nano.taskFormReady(el) && @post('/tasks/{{ task.id }}/update/', { contentType: 'form' })"
   >
     {% csrf_token %}
+    <input type="hidden" name="reason" value="">
     <div class="flex items-center justify-between gap-2">
       <h2 class="font-semibold truncate">{{ task.title }}</h2>
       <a class="task-detail-link" href="{% url 'task_detail' task.id %}"
@@ -48,13 +49,13 @@
       <select id="task-milestone-select" class="select select-sm w-full" name="milestone_id">
         <option value="">{% trans "No milestone" %}</option>
         {% if task.milestone %}
-          <option value="{{ task.milestone.id }}" selected>{{ task.milestone.title }}</option>
+          <option value="{{ task.milestone.id }}" selected data-date="{{ task.milestone.date|date:'Y-m-d' }}" data-guarded="{{ task.milestone.require_move_reason|yesno:'true,false' }}">{{ task.milestone.title }}</option>
         {% endif %}
         {% for milestone in milestone_options %}
-          <option value="{{ milestone.id }}">{{ milestone.title }}</option>
+          <option value="{{ milestone.id }}" data-date="{{ milestone.date|date:'Y-m-d' }}" data-guarded="{{ milestone.require_move_reason|yesno:'true,false' }}">{{ milestone.title }}</option>
         {% endfor %}
       </select>
-      <p class="text-xs opacity-70">{% trans "Choose an existing unconnected milestone from this project. Create milestones from the project timeline." %}</p>
+      <p class="text-xs opacity-70">{% trans "Choose the milestone of this project that this task counts toward. A task ending later moves the milestone out. Create milestones from the project timeline." %}</p>
     </fieldset>
     <fieldset id="task-assignee-editor" class="fieldset" data-can-edit="{{ can_edit|yesno:'true,false' }}">
       <label class="label" for="task-assignees">{% trans "Assignees" %}</label>

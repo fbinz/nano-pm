@@ -67,12 +67,17 @@ class BarVM:
     start_iso: str
     end_iso: str
     assignees: str  # comma-joined first names for the left column
+    # The task's milestone, so gestures can ask for a reason before pushing
+    # one that only moves with a reason.
+    milestone_id: int | None = None
+    milestone_title: str = ""
+    milestone_date_iso: str = ""
+    milestone_guarded: bool = False
 
 
 @dataclass
 class MilestoneVM:
     id: int
-    task_id: int | None
     project_id: int
     title: str
     date_iso: str
@@ -80,6 +85,8 @@ class MilestoneVM:
     color: str
     overdue: bool
     require_move_reason: bool
+    # The latest end of its tasks: the earliest date it may move to.
+    min_date_iso: str = ""
 
     @property
     def diamond_left(self) -> float:
@@ -439,8 +446,7 @@ def build_chart_vm(
             team_ids and _project_matches_team_filter(proj, team_ids)
         )
         missing_future_milestone = not proj.is_completed and not any(
-            (m.task.end if m.task is not None else m.date) > state.today
-            for m in proj.milestones.all()
+            m.date > state.today for m in proj.milestones.all()
         )
         text_color, text_dark = _text_color_for(proj.color)
         for t in proj.tasks.all():
@@ -468,28 +474,32 @@ def build_chart_vm(
                 start_iso=t.start.isoformat(),
                 end_iso=t.end.isoformat(),
                 assignees=assignees,
+                milestone_id=t.milestone_id,
+                milestone_title=t.milestone.title if t.milestone_id else "",
+                milestone_date_iso=t.milestone.date.isoformat() if t.milestone_id else "",
+                milestone_guarded=bool(t.milestone_id and t.milestone.require_move_reason),
             ))
         miles: list[MilestoneVM] = []
         for m in proj.milestones.all():
-            task = m.task
+            tasks = list(m.tasks.all())
+            # Filtered by team, a milestone shows while one of its tasks does.
             if (
-                task is not None
+                tasks
                 and team_ids
                 and not project_matches_team
-                and not _task_matches_team_filter(task, team_ids)
+                and not any(_task_matches_team_filter(task, team_ids) for task in tasks)
             ):
                 continue
-            milestone_date = task.end if task is not None else m.date
             miles.append(MilestoneVM(
                 id=m.id,
-                task_id=task.id if task is not None else None,
                 project_id=proj.id,
                 title=m.title,
-                date_iso=milestone_date.isoformat(),
-                x=g.date_anchor(milestone_date),
+                date_iso=m.date.isoformat(),
+                x=g.date_anchor(m.date),
                 color=proj.color,
-                overdue=(milestone_date < state.today),
+                overdue=(m.date < state.today),
                 require_move_reason=m.require_move_reason,
+                min_date_iso=max(task.end for task in tasks).isoformat() if tasks else "",
             ))
         if team_ids and not project_matches_team and not bars:
             continue

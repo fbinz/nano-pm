@@ -7,10 +7,10 @@
   data-milestone-id="{{ m.id }}"
   data-title="{{ m.title }}"
   data-requires-move-reason="{{ m.require_move_reason|yesno:'true,false' }}"
-  {% if m.task_id %}data-task-id="{{ m.task_id }}"{% endif %}
+  {% if m.min_date_iso %}data-min-date="{{ m.min_date_iso }}"{% endif %}
   data-project-id="{{ m.project_id }}"
   data-date="{{ m.date_iso }}"
-  data-on:mousedown="nano.milestoneMouseDown(evt, {{ m.id }}, {% if m.task_id %}{{ m.task_id }}{% else %}null{% endif %})"
+  data-on:mousedown="nano.milestoneMouseDown(evt, {{ m.id }})"
   title="{{ m.title }}  {{ m.date_display }}"
   tabindex="0"
   role="button"

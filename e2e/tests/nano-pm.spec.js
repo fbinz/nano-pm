@@ -78,6 +78,12 @@ async function unfollowProject(project) {
   await project.getByRole('button', { name: 'Unfollow', exact: true }).click();
 }
 
+// The id of (the first of) a milestone's tasks, read from the task bars.
+async function linkedTaskId(page, milestone) {
+  const id = await milestone.getAttribute('data-milestone-id');
+  return page.locator(`.bar[data-milestone-id="${id}"]`).first().getAttribute('data-task-id');
+}
+
 async function postForm(page, url, fields) {
   return page.evaluate(async ({ url, fields }) => {
     const csrf = document.querySelector('input[name=csrfmiddlewaretoken]')?.value || document.querySelector('meta[name="csrf-token"]').content;
@@ -722,12 +728,15 @@ print(json.dumps({'token':legacy_token,'policy':MCPMutationReceipt.objects.get(o
     const german = await api.rpc('tools/call', { name: 'add_dependency', arguments: { ...api.scope, operation_id: mcp.randomUUID(), predecessor_id: b.id, successor_id: a.id, predecessor_revision: b.revision, successor_revision: a.revision } }, { 'Accept-Language': 'de' });
     expect(JSON.stringify(await german.json())).toContain('cycle_detected');
     expect((await api.call('list_dependencies', { ...api.scope, project_id: project.id })).items).toHaveLength(1);
-    let milestone = (await api.mutate('create_milestone', { project_id: project.id, task_id: b.id, title: 'Linked', date: b.end, require_move_reason: true })).item;
-    expect((await api.call('get_milestone', { ...api.scope, id: milestone.id })).item.task_id).toBe(b.id);
+    let milestone = (await api.mutate('create_milestone', { project_id: project.id, title: 'Linked', date: b.end, require_move_reason: true })).item;
+    b = (await api.mutate('update_task', { id: b.id, if_match: b.revision, milestone_id: milestone.id })).item;
+    milestone = (await api.call('get_milestone', { ...api.scope, id: milestone.id })).item;
+    expect(milestone.task_ids).toEqual([b.id]);
     const noReason = await api.raw('update_milestone', { ...api.scope, operation_id: mcp.randomUUID(), id: milestone.id, if_match: milestone.revision, date: '2030-01-20' });
     expect(JSON.stringify(noReason)).toContain('reason_required');
     milestone = (await api.mutate('update_milestone', { id: milestone.id, if_match: milestone.revision, date: '2030-01-20', move_reason: 'Scope changed' })).item;
-    expect((await api.call('get_task', { ...api.scope, id: b.id })).item.end).toBe('2030-01-20');
+    // Moving a milestone never changes its tasks.
+    expect((await api.call('get_task', { ...api.scope, id: b.id })).item.end).toBe(b.end);
     expect((await api.call('list_milestones', { ...api.scope, project_id: project.id })).items).toHaveLength(1);
     const schedule = await api.call('get_schedule', { ...api.scope, start: '2030-01-01', end: '2030-03-01', project_ids: [project.id] });
     expect(schedule.items).toHaveLength(3);
@@ -4012,10 +4021,12 @@ TeamsDelivery.objects.filter(status='pending').update(available_at=timezone.now(
       await page.goto('/');
       const milestone = page.locator('.milestone[data-title="v2 API beta"]');
       const id = await milestone.getAttribute('data-milestone-id');
-      const taskId = await milestone.getAttribute('data-task-id');
+      const taskId = await linkedTaskId(page, milestone);
       const target = await page.locator('.left-cell.proj', { hasText: 'Onboarding revamp' }).getAttribute('data-project-id');
       expect(await postForm(page, `/milestones/${id}/update/`, { title: 'Renamed before transfer' })).toBe(200);
-      expect(await postForm(page, `/tasks/${taskId}/update/`, { project_id: target })).toBe(200);
+      // A milestone with tasks stays in their project: take its task off, then move it.
+      expect(await postForm(page, `/tasks/${taskId}/update/`, { milestone_id: '0' })).toBe(200);
+      expect(await postForm(page, `/milestones/${id}/update/`, { project_id: target })).toBe(200);
       await notificationDB(`
 c = NotificationChange.objects.get()
 assert c.before['title'] == 'v2 API beta'
@@ -4432,7 +4443,7 @@ with sqlite3.connect(os.environ['DJANGO_DB_PATH']) as connection:
       await page.goto('/');
       const milestone = page.locator('.milestone[data-title="v2 API beta"]').first();
       const milestoneId = await milestone.getAttribute('data-milestone-id');
-      const taskId = await milestone.getAttribute('data-task-id');
+      const taskId = await linkedTaskId(page, milestone);
       await page.goto(roadmap);
       const follow = page.locator('[data-project-subscription]', { hasText: 'API Migration' });
       await follow.getByRole('button', { name: 'Follow', exact: true }).click();
@@ -4560,18 +4571,19 @@ with sqlite3.connect(os.environ['DJANGO_DB_PATH']) as connection:
     } finally { await webhook.close(); }
   });
 
-  test('Teams task deletion notifies the milestone subscribers', async ({ appPage: page }) => {
+  test('deleting a task keeps its milestone, so Teams announces nothing', async ({ appPage: page }) => {
     const webhook = await startWebhookServer();
     try {
-      await configureTeams(page, webhook.url, ['milestone.deleted']);
+      await configureTeams(page, webhook.url, ['milestone.deleted', 'milestone.moved', 'milestone.updated']);
       await page.goto('/');
-      const taskId = await page.locator('.milestone[data-title="v2 API beta"]').getAttribute('data-task-id');
+      const milestone = page.locator('.milestone[data-title="v2 API beta"]');
+      const date = await milestone.getAttribute('data-date');
+      const taskId = await linkedTaskId(page, milestone);
       expect(await postForm(page, `/tasks/${taskId}/delete/`, {})).toBe(200);
       await page.reload();
-      await expect(page.locator('.milestone[data-title="v2 API beta"]')).toHaveCount(0);
+      await expect(milestone).toHaveAttribute('data-date', date);
       await deliverTeamsNotifications();
-      expect(webhook.requests).toHaveLength(1);
-      expect(webhook.requests[0].json.summary).toBe('API Migration · Meilenstein gelöscht · v2 API beta');
+      expect(webhook.requests).toHaveLength(0);
     } finally { await webhook.close(); }
   });
 
@@ -4585,7 +4597,7 @@ with sqlite3.connect(os.environ['DJANGO_DB_PATH']) as connection:
       const roadmap = await enableRoadmap(page);
       await page.goto('/');
       const milestoneId = await page.locator('.milestone[data-title="v2 API beta"]').getAttribute('data-milestone-id');
-      const taskId = await page.locator('.milestone[data-title="v2 API beta"]').getAttribute('data-task-id');
+      const taskId = await linkedTaskId(page, page.locator('.milestone[data-title="v2 API beta"]'));
       const target = await page.locator('.left-cell.proj', { hasText: 'Onboarding revamp' }).getAttribute('data-project-id');
       await page.goto(roadmap);
       await page.locator('[data-project-subscription]', { hasText: 'API Migration' }).getByRole('button', { name: 'Follow', exact: true }).click();
@@ -4599,7 +4611,9 @@ with sqlite3.connect(os.environ['DJANGO_DB_PATH']) as connection:
       await member.goto(roadmap);
       await member.locator('[data-project-subscription]', { hasText: 'Onboarding revamp' }).getByRole('button', { name: 'Follow', exact: true }).click();
       await page.goto('/');
-      expect(await postForm(page, `/tasks/${taskId}/update/`, { project_id: target })).toBe(200);
+      // A milestone with tasks stays in their project: take its task off, then move it.
+      expect(await postForm(page, `/tasks/${taskId}/update/`, { milestone_id: '0' })).toBe(200);
+      expect(await postForm(page, `/milestones/${milestoneId}/update/`, { project_id: target })).toBe(200);
       await page.reload();
       await expect(page.locator(`#ms-${milestoneId}`)).toHaveAttribute('data-project-id', target);
       await deliverTeamsNotifications();
@@ -5847,7 +5861,7 @@ test.describe('task detail editing', () => {
     await expect(page.getByRole('link', { name: 'Audit IAM policies', exact: true })).toBeVisible();
   });
 
-  test('task detail validates milestone connections and preserves linked milestones when moving projects', async ({ appPage: page }) => {
+  test('task detail validates milestone connections and moving a task to another project takes it off its milestone', async ({ appPage: page }) => {
     const id = await page.locator('.bar', { hasText: 'Audit IAM policies' }).getAttribute('data-task-id');
     const projectId = await page.locator('.left-cell.proj', { hasText: 'API Migration' }).getAttribute('data-project-id');
     const infraId = await page.locator('.left-cell.proj', { hasText: 'Infra hardening' }).getAttribute('data-project-id');
@@ -5869,8 +5883,8 @@ test.describe('task detail editing', () => {
     await editor.getByLabel('Project', { exact: true }).selectOption(infraId);
     await editor.getByRole('button', { name: 'Save task', exact: true }).click();
     await expect(page.locator('#task-detail-page > header')).toContainText('Infra hardening');
-    await expect(page.locator('#task-detail-page [data-milestone-id]')).toHaveAttribute('data-milestone-id', linkedMilestone);
-    await page.goto(`/projects/${infraId}/?tab=plan`);
+    await expect(page.locator('#task-detail-page [data-milestone-id]')).toHaveCount(0);
+    await page.goto(`/projects/${projectId}/?tab=plan`);
     await expect(page.locator(`[data-milestone-id="${linkedMilestone}"]`)).toContainText('v2 API beta');
   });
 
@@ -8316,78 +8330,40 @@ test.describe('multi-select', () => {
 // Project / people management
 // =============================================================================
 test.describe('project & people management', () => {
-  test('milestone creation sidebar lists proposed task connections', async ({ appPage: page }) => {
+  test('a milestone placed on the chart collects tasks from the task drawer and is pushed out by them', async ({ appPage: page }) => {
     const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
     const taskId = await bar.getAttribute('data-task-id');
     const taskEnd = await bar.getAttribute('data-end');
-    const project = page.locator('.project-group').filter({ has: bar });
-    const projectRow = project.locator('.chart-row.proj');
-    const projectRowBox = await projectRow.boundingBox();
-    const barBox = await bar.boundingBox();
-
-    await project.getByRole('button', { name: 'Add milestone' }).click();
-    await page.mouse.click(barBox.x + barBox.width, projectRowBox.y + projectRowBox.height / 2);
-
-    await expect(page.locator('#milestone-task-link-dialog')).toHaveCount(0);
-    const editor = page.locator('#milestone-popover');
-    await expect(editor).toBeVisible();
-    const proposals = editor.locator('#milestone-task-proposals');
-    const proposal = proposals.locator(`[data-task-id="${taskId}"]`);
-    await expect(proposal).toContainText('Migrate /users endpoints');
-    const connect = proposal.locator('button');
-    await expect(connect).toHaveText('Connect');
-    await expect(connect).toHaveAttribute('aria-pressed', 'false');
-    await connect.click();
-    await expect(connect).toHaveAttribute('aria-pressed', 'true');
-    await expect(connect).toHaveText('Connected');
-    await expect(editor.locator('input[name=task_id]')).toHaveValue(taskId);
-    await editor.locator('input[name=title]').fill('Users migration complete');
-    await editor.locator('textarea[name=description]').fill('All user endpoints have moved to the new API.');
-    await editor.locator('button[type=submit]').click();
-
-    await expect(page.locator(`.milestone[data-task-id="${taskId}"]`)).toHaveAttribute('data-date', taskEnd);
-
-    const beforeEnd = await bar.getAttribute('data-end');
-    const box = await bar.boundingBox();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2, { steps: 8 });
-    await page.mouse.up();
-
-    await expect(bar).not.toHaveAttribute('data-end', beforeEnd);
-    await expect(page.locator(`.milestone[data-task-id="${taskId}"]`))
-      .toHaveAttribute('data-date', await bar.getAttribute('data-end'));
-  });
-
-  test('connecting a proposed task from an existing milestone saves immediately', async ({ appPage: page }) => {
-    const bar = page.locator('.bar', { hasText: 'Migrate /users endpoints' });
-    const taskId = await bar.getAttribute('data-task-id');
     const project = page.locator('.project-group').filter({ has: bar });
     const projectRowBox = await project.locator('.chart-row.proj').boundingBox();
     const barBox = await bar.boundingBox();
 
     await project.getByRole('button', { name: 'Add milestone' }).click();
     await page.mouse.click(barBox.x + barBox.width, projectRowBox.y + projectRowBox.height / 2);
-
     const editor = page.locator('#milestone-popover');
     await expect(editor).toBeVisible();
-    await editor.locator('input[name=title]').fill('Users migration checkpoint');
-    await editor.locator('textarea[name=description]').fill('An independent checkpoint to connect later.');
+    // Tasks are not connected from the milestone side.
+    await expect(editor.locator('#milestone-task-proposals, input[name=task_id]')).toHaveCount(0);
+    await editor.locator('input[name=title]').fill('Users migration complete');
+    await editor.locator('textarea[name=description]').fill('All user endpoints have moved to the new API.');
     await editor.locator('button[type=submit]').click();
+    const milestone = page.locator('.milestone[data-title="Users migration complete"]');
+    await expect(milestone).toHaveAttribute('data-date', taskEnd);
+    const milestoneId = await milestone.getAttribute('data-milestone-id');
 
-    const milestone = page.locator('.milestone[data-title="Users migration checkpoint"]');
-    await expect(milestone).toBeVisible();
-    await expect(milestone).not.toHaveAttribute('data-task-id', taskId);
-    const milestoneBox = await milestone.boundingBox();
-    await page.mouse.click(milestoneBox.x + milestoneBox.width / 2, milestoneBox.y + milestoneBox.height / 2);
+    await bar.click();
+    await page.locator('#task-milestone-select').selectOption(milestoneId);
+    await page.click('#task-popover button[type=submit]');
+    await expect(bar).toHaveAttribute('data-milestone-id', milestoneId);
+    await expect(milestone).toHaveAttribute('data-min-date', taskEnd);
 
-    await expect(editor).toBeVisible();
-    const proposal = editor.locator(`#milestone-task-proposals [data-task-id="${taskId}"]`);
-    await expect(proposal).toBeVisible();
-    await proposal.getByRole('button', { name: 'Connect' }).click();
-
-    await expect(editor).toHaveCount(0);
-    await expect(milestone).toHaveAttribute('data-task-id', taskId);
+    const box = await bar.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await expect(bar).not.toHaveAttribute('data-end', taskEnd);
+    await expect(milestone).toHaveAttribute('data-date', await bar.getAttribute('data-end'));
   });
 
   for (const [view, url] of [['project', '/'], ['resource', '/resources/']]) {
@@ -8435,7 +8411,8 @@ test.describe('project & people management', () => {
         const start = Date.parse(`${grid.dataset.chartStart}T00:00:00Z`);
         const ppd = Number(grid.dataset.pxPerDay);
         return markers.map(marker => {
-          const bar = document.getElementById(`bar-${marker.dataset.taskId}`);
+          // A milestone on its last task's end sits at that bar's right edge.
+          const bar = document.querySelector(`.bar[data-milestone-id="${marker.dataset.milestoneId}"][data-end="${marker.dataset.date}"]`);
           return {
             center: parseFloat(getComputedStyle(marker).left) + 7,
             expected: ((Date.parse(`${marker.dataset.date}T00:00:00Z`) - start) / 86400000 + 0.5) * ppd,
@@ -8454,7 +8431,7 @@ test.describe('project & people management', () => {
   });
 
   test('milestones offer an optional move explanation by default', async ({ appPage: page }) => {
-    const milestone = page.locator('.milestone[data-task-id]').first();
+    const milestone = page.locator('.milestone[data-min-date]').first();
     const oldDate = await milestone.getAttribute('data-date');
     await milestone.scrollIntoViewIfNeeded();
     const box = await milestone.boundingBox();
@@ -8498,7 +8475,7 @@ test.describe('project & people management', () => {
     await expect(setting).not.toBeChecked();
     await page.goto('/');
 
-    const milestone = page.locator('.milestone[data-task-id]').first();
+    const milestone = page.locator('.milestone[data-min-date]').first();
     const oldDate = await milestone.getAttribute('data-date');
     await milestone.scrollIntoViewIfNeeded();
     let box = await milestone.boundingBox();
@@ -8536,7 +8513,7 @@ test.describe('project & people management', () => {
   });
 
   test('a milestone configured to require explanations prompts before a move is saved', async ({ appPage: page }) => {
-    const milestone = page.locator('.milestone[data-task-id]').first();
+    const milestone = page.locator('.milestone[data-min-date]').first();
     await milestone.scrollIntoViewIfNeeded();
     let box = await milestone.boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -8546,7 +8523,7 @@ test.describe('project & people management', () => {
     await page.locator('#milestone-popover button[type=submit]').click();
     await expect(page.locator('#milestone-popover')).toHaveCount(0);
 
-    const taskId = await milestone.getAttribute('data-task-id');
+    const taskId = await linkedTaskId(page, milestone);
     const title = await milestone.getAttribute('data-title');
     const bar = page.locator(`#bar-${taskId}`);
     const beforeEnd = await bar.getAttribute('data-end');
@@ -8577,8 +8554,9 @@ test.describe('project & people management', () => {
     await submit.click();
 
     await expect(dialog).not.toBeVisible();
-    await expect(bar).toHaveAttribute('data-end', afterDate);
-    await expect(page.locator(`.milestone[data-task-id="${taskId}"]`)).toHaveAttribute('data-date', afterDate);
+    // Moving a milestone never changes its tasks.
+    await expect(milestone).toHaveAttribute('data-date', afterDate);
+    await expect(bar).toHaveAttribute('data-end', beforeEnd);
     await expect(page.locator('#toast-slot')).toContainText(`moved to ${germanNumericDate(afterDate)}`);
 
     await page.goto('/activity/');
@@ -8809,7 +8787,7 @@ test.describe('project & people management', () => {
 
   test('clicking a task milestone opens the regular milestone editor', async ({ appPage: page }) => {
     const ms = page.locator('.chart-row.proj .milestone').first();
-    const taskId = await ms.getAttribute('data-task-id');
+    const taskId = await linkedTaskId(page, ms);
     await ms.scrollIntoViewIfNeeded();
     const box = await ms.boundingBox();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -8857,25 +8835,27 @@ test.describe('project & people management', () => {
     const select = page.locator('#task-popover select[name=milestone_id]');
     await expect(select).toBeVisible();
     await expect(page.locator('#task-popover input[name=milestone_title]')).toHaveCount(0);
-    await expect(select.locator('option')).toHaveCount(1);
-    await expect(select.locator('option').first()).toHaveAttribute('value', '');
+    // "No milestone" and the project's milestone, which already has a task.
+    await expect(select.locator('option')).toHaveText(['No milestone', 'v2 API beta']);
   });
 
   test('clearing a task milestone selection disconnects without deleting the milestone', async ({ appPage: page }) => {
     await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(2);
     const bar = page.locator('.bar', { hasText: 'Cutover and deprecation' });
     const taskId = await bar.getAttribute('data-task-id');
-    const milestone = page.locator(`.milestone[data-task-id="${taskId}"]`);
-    const milestoneId = await milestone.getAttribute('data-milestone-id');
+    const milestoneId = await bar.getAttribute('data-milestone-id');
+    const date = await page.locator(`#ms-${milestoneId}`).getAttribute('data-date');
     await bar.click();
     await expect(page.locator('#task-popover')).toBeVisible();
     await page.locator('#task-milestone-select').selectOption('');
     await page.click('#task-popover button[type=submit]');
     await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(2);
-    await expect(page.locator(`#ms-${milestoneId}`)).not.toHaveAttribute('data-task-id', taskId);
+    await expect(bar).not.toHaveAttribute('data-milestone-id', milestoneId);
+    await expect(page.locator(`#ms-${milestoneId}`)).toHaveAttribute('data-date', date);
+    await expect(page.locator(`#ms-${milestoneId}`)).not.toHaveAttribute('data-min-date', /./);
   });
 
-  test('task milestone selection only lists free milestones from the same project', async ({ appPage: page }) => {
+  test('task milestone selection only lists milestones from the same project', async ({ appPage: page }) => {
     const project = page.locator('.project-group').filter({ hasText: 'Onboarding revamp' });
     await project.locator('.left-cell.proj').click();
     await expect(page.locator('#project-popover')).toBeVisible();
@@ -8903,7 +8883,7 @@ test.describe('project & people management', () => {
     await page.click('#milestone-popover button[type=submit]');
     await expect(page.locator('#milestone-popover')).toHaveCount(0);
 
-    const freeMilestone = page.locator('.milestone:not([data-task-id])').first();
+    const freeMilestone = page.locator('.milestone:not([data-min-date])').first();
     await expect(freeMilestone).toBeVisible();
     const milestoneId = await freeMilestone.getAttribute('data-milestone-id');
 
@@ -8920,10 +8900,11 @@ test.describe('project & people management', () => {
     await expect(page.locator('#task-popover')).toHaveCount(0);
 
     await expect(page.locator('.chart-row.proj .milestone')).toHaveCount(3);
-    await expect(page.locator(`#ms-${milestoneId}`)).toHaveAttribute('data-task-id', taskId);
+    await expect(page.locator(`#bar-${taskId}`)).toHaveAttribute('data-milestone-id', milestoneId);
     await expect(page.locator('.milestone-label', { hasText: 'Reusable checkpoint' })).toBeVisible();
-    expect(await page.locator(`#ms-${milestoneId}`).getAttribute('data-date'))
-      .toBe(await page.locator(`#bar-${taskId}`).getAttribute('data-end'));
+    // The milestone never lies before its task (it is pushed out if needed).
+    const date = await page.locator(`#ms-${milestoneId}`).getAttribute('data-date');
+    expect(date >= await page.locator(`#bar-${taskId}`).getAttribute('data-end')).toBe(true);
   });
 
   test('+ Project at the bottom adds a new project at the end', async ({ appPage: page }) => {
@@ -10322,12 +10303,15 @@ test.describe('workspace isolation', () => {
     const past = new Date(`${linkedDate}T12:00:00Z`);
     past.setUTCDate(past.getUTCDate() - 90);
     const pastDate = past.toISOString().slice(0, 10);
-    expect(await postForm(page, `/milestones/${linkedId}/update/`, { task_id: '0', title: 'Past linked checkpoint' })).toBe(200);
-    expect(await postForm(page, `/milestones/${linkedId}/update/`, { date: linkedDate, task_id: taskId })).toBe(200);
+    // Give the milestone the spike instead of its current task (tasks join from the task side).
+    const cutoverId = await linkedTaskId(page, page.locator(`#ms-${linkedId}`));
+    expect(await postForm(page, `/tasks/${cutoverId}/update/`, { milestone_id: '0' })).toBe(200);
+    expect(await postForm(page, `/milestones/${linkedId}/update/`, { title: 'Past linked checkpoint', date: linkedDate })).toBe(200);
+    expect(await postForm(page, `/tasks/${taskId}/update/`, { milestone_id: linkedId })).toBe(200);
     expect(await postForm(page, `/projects/${projectId}/milestones/`, { date: pastDate })).toBe(200);
     await page.reload();
     await expect(page.locator(`#ms-${linkedId}`)).toHaveAttribute('data-date', linkedDate);
-    await expect(page.locator(`#ms-${linkedId}`)).toHaveAttribute('data-task-id', taskId);
+    await expect(page.locator(`#bar-${taskId}`)).toHaveAttribute('data-milestone-id', linkedId);
     const standaloneId = await page.locator('.milestone[data-title="New milestone"]').getAttribute('data-milestone-id');
     expect(await postForm(page, `/milestones/${standaloneId}/update/`, {
       title: 'Already shipped checkpoint', description: 'Historical release details.',
@@ -10407,7 +10391,7 @@ test.describe('workspace isolation', () => {
   });
 
   test('public milestone sidebar shows ordered history and movement reasons without private task details', async ({ appPage: page, browser }) => {
-    const milestone = page.locator('.milestone[data-task-id]').first();
+    const milestone = page.locator('.milestone[data-min-date]').first();
     const id = await milestone.getAttribute('data-milestone-id');
     const before = await milestone.getAttribute('data-date');
     const next = new Date(before);
@@ -10458,8 +10442,8 @@ test.describe('workspace isolation', () => {
   });
 
   test('public milestone history includes task-driven date changes', async ({ appPage: page, browser }) => {
-    const milestone = page.locator('.milestone[data-task-id]').first();
-    const taskId = await milestone.getAttribute('data-task-id');
+    const milestone = page.locator('.milestone[data-min-date]').first();
+    const taskId = await linkedTaskId(page, milestone);
     const before = await milestone.getAttribute('data-date');
     const next = new Date(before);
     next.setUTCDate(next.getUTCDate() + 5);
@@ -10507,9 +10491,9 @@ test.describe('workspace isolation', () => {
   });
 
   test('milestone history records date changes driven by its linked task', async ({ appPage: page }) => {
-    const milestone = page.locator('.milestone[data-task-id]').first();
+    const milestone = page.locator('.milestone[data-min-date]').first();
     const id = await milestone.getAttribute('data-milestone-id');
-    const taskId = await milestone.getAttribute('data-task-id');
+    const taskId = await linkedTaskId(page, milestone);
     const before = await milestone.getAttribute('data-date');
     const next = new Date(before);
     next.setDate(next.getDate() + 5);
@@ -11370,14 +11354,11 @@ print(json.dumps([t.title, str(t.start), str(t.end), t.project_id, m.title, str(
     const day = '2031-01-01';
     expect(await postForm(page, `/tasks/${ids.research}/update/`, { title: 'Hacked' })).toBe(403);
     expect(await postForm(page, `/tasks/${ids.research}/delete/`, {})).toBe(403);
-    // "Soft launch" follows a task member1 may not edit, so moving it is refused.
-    expect(await postForm(page, `/milestones/${ids.soft}/update/`, { date: day, reason: 'Because I can' })).toBe(403);
     // Gesture endpoints re-render the unchanged chart instead of failing.
     await postForm(page, `/tasks/${ids.research}/move/`, { start: day });
     await postForm(page, `/tasks/${ids.research}/resize/start/`, { start: '2020-01-01' });
     await postForm(page, `/tasks/${ids.research}/resize/end/`, { end: '2035-01-01' });
     await postForm(page, '/tasks/move-many/', { task_ids: String(ids.research), delta_days: '5' });
-    await postForm(page, `/milestones/${ids.soft}/move/`, { date: day, reason: 'Because I can' });
     await postForm(page, '/dependencies/', { predecessor: ids.research, successor: ids.audit });
     await postForm(page, `/dependencies/${ids.research}/${ids.tutorial}/delete/`, {});
     const after = await mcp.db(`
@@ -11457,27 +11438,25 @@ print(json.dumps([t.title, str(t.start), str(t.end), t.project_id, m.title, str(
     expect(JSON.stringify(await member.raw('delete_project', { ...member.scope, operation_id: mcp.randomUUID(), id: ids.api, if_match: api.revision }))).toContain('forbidden');
   });
 
-  test('connecting a task from the milestone side moves the milestone to the task end', async ({ appPage: page }) => {
-    const ids = await seedIds();
+  test('linking a task in its drawer pushes a milestone that requires a reason only after asking', async ({ appPage: page }) => {
     const setup = await mcp.db(`
 t = Task.objects.get(title='Migrate /users endpoints')
 m = Milestone.objects.create(project=t.project, title='Free checkpoint', date=t.end - timedelta(days=3), require_move_reason=True)
 print(json.dumps({'milestone': m.pk, 'task': t.pk, 'end': str(t.end)}))`);
     await page.reload();
     const milestone = page.locator(`#ms-${setup.milestone}`);
-    await milestone.scrollIntoViewIfNeeded();
-    const box = await milestone.boundingBox();
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    const editor = page.locator('#milestone-popover');
-    await expect(editor).toBeVisible();
-    await editor.locator(`#milestone-task-proposals [data-task-id="${setup.task}"]`).getByRole('button', { name: 'Connect' }).click();
+    const bar = page.locator(`#bar-${setup.task}`);
+    await bar.click();
+    await page.locator('#task-milestone-select').selectOption(String(setup.milestone));
+    await page.click('#task-popover button[type=submit]');
 
-    // The milestone requires a reason, and connecting moves it.
+    // The task ends after the milestone, which requires a reason to move.
     const dialog = page.locator('#milestone-move-dialog');
     await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('Free checkpoint');
     await dialog.locator('textarea[name=reason]').fill('Tied to the users migration');
     await dialog.locator('#milestone-move-submit').click();
-    await expect(milestone).toHaveAttribute('data-task-id', String(setup.task));
+    await expect(bar).toHaveAttribute('data-milestone-id', String(setup.milestone));
     await expect(milestone).toHaveAttribute('data-date', setup.end);
     expect(await mcp.db(`print(json.dumps(ActivityEvent.objects.filter(action='milestone.moved', entity_id=${setup.milestone}).values_list('metadata__reason', flat=True).first()))`)).toBe('Tied to the users migration');
   });
@@ -11969,5 +11948,252 @@ test.describe('project completion', () => {
     await page.click('#show-completed-toggle');
     await expect(page.locator('.left-cell.proj')).toHaveCount(3);
     await expect(page.locator('.left-cell.proj.completed')).toHaveCount(0);
+  });
+});
+
+test.describe('milestone task lists', () => {
+  // A free "Checkpoint" milestone in API Migration and three of its tasks,
+  // assigned to Sam Patel so member1 may not edit them.
+  async function plan() {
+    return mcp.db(`
+from datetime import date
+p = Project.objects.get(name='API Migration')
+sam = Person.objects.get(workspace=p.workspace, name='Sam Patel')
+m = Milestone.objects.create(project=p, title='Checkpoint', date=date(2031, 2, 1))
+ids = {'milestone': m.pk, 'project': p.pk, 'other': Project.objects.get(name='Onboarding revamp').pk}
+for key, title, start, end in [('a', 'Write the list', date(2031, 1, 5), date(2031, 1, 12)),
+                               ('b', 'Ship the list', date(2031, 1, 10), date(2031, 1, 20)),
+                               ('c', 'Late addition', date(2031, 2, 10), date(2031, 3, 1))]:
+    t = Task.objects.create(project=p, title=title, start=start, end=end)
+    t.assignees.set([sam])
+    ids[key] = t.pk
+print(json.dumps(ids))`);
+  }
+  async function state(ids) {
+    return mcp.db(`
+m = Milestone.objects.filter(pk=${ids.milestone}).first()
+tasks = Task.objects.filter(pk__in=[${ids.a}, ${ids.b}, ${ids.c}]).select_related('project')
+print(json.dumps(None if m is None else {
+    'date': str(m.date), 'project': m.project.name,
+    'linked': sorted(t.title for t in tasks if Milestone.objects.filter(pk=m.pk, tasks=t).exists())
+        if hasattr(Milestone, 'tasks') else sorted(t.title for t in tasks if m.task_id == t.pk),
+    'tasks': {t.title: [str(t.start), str(t.end), t.project.name] for t in tasks},
+}))`);
+  }
+  const link = (page, taskId, milestoneId) => postForm(page, `/tasks/${taskId}/update/`, { milestone_id: String(milestoneId) });
+  async function postFormText(page, url, fields) {
+    return page.evaluate(async ({ url, fields }) => {
+      const csrf = document.querySelector('input[name=csrfmiddlewaretoken]')?.value || document.querySelector('meta[name="csrf-token"]').content;
+      const response = await fetch(url, { method: 'POST', headers: { 'X-CSRFToken': csrf }, body: new URLSearchParams(fields) });
+      return { status: response.status, text: await response.text() };
+    }, { url, fields });
+  }
+
+  test('a milestone collects several tasks and keeps its date while they end earlier', async ({ appPage: page }) => {
+    const ids = await plan();
+    expect(await link(page, ids.a, ids.milestone)).toBe(200);
+    expect(await link(page, ids.b, ids.milestone)).toBe(200);
+    expect(await state(ids)).toMatchObject({ date: '2031-02-01', linked: ['Ship the list', 'Write the list'] });
+    // Taking one off leaves the date and the other task alone.
+    expect(await link(page, ids.a, 0)).toBe(200);
+    expect(await state(ids)).toMatchObject({ date: '2031-02-01', linked: ['Ship the list'] });
+  });
+
+  test('tasks push their milestone out but never pull it back', async ({ appPage: page }) => {
+    const ids = await plan();
+    expect(await link(page, ids.a, ids.milestone)).toBe(200);
+    expect(await link(page, ids.b, ids.milestone)).toBe(200);
+    expect(await postForm(page, `/tasks/${ids.b}/resize/end/`, { end: '2031-02-10' })).toBe(200);
+    expect(await state(ids)).toMatchObject({ date: '2031-02-10' });
+    expect(await postForm(page, `/tasks/${ids.b}/resize/end/`, { end: '2031-01-25' })).toBe(200);
+    expect(await state(ids)).toMatchObject({ date: '2031-02-10' });
+    // Linking a task that ends later pushes the milestone out to its end.
+    expect(await link(page, ids.c, ids.milestone)).toBe(200);
+    expect(await state(ids)).toMatchObject({ date: '2031-03-01', linked: ['Late addition', 'Ship the list', 'Write the list'] });
+    const moves = await mcp.db(`print(json.dumps(list(ActivityEvent.objects.filter(action='milestone.moved', entity_label='Checkpoint').order_by('id').values_list('changes', flat=True))))`);
+    expect(moves).toHaveLength(2);
+  });
+
+  test('any member moves a milestone, never before its latest task end and never changing its tasks', async ({ appPage: page }) => {
+    const ids = await plan();
+    expect(await link(page, ids.a, ids.milestone)).toBe(200);
+    expect(await link(page, ids.b, ids.milestone)).toBe(200);
+    // The partial task update clears assignees; give the tasks back to Sam
+    // so member1 may not edit them.
+    await mcp.db(`
+sam = Person.objects.get(name='Sam Patel', workspace__name="demo's workspace")
+for t in Task.objects.filter(pk__in=[${ids.a}, ${ids.b}]): t.assignees.set([sam])
+print(json.dumps(True))`);
+    const before = (await state(ids)).tasks;
+    await signInAs(page, 'member1');
+    const refused = await postFormText(page, `/milestones/${ids.milestone}/move/`, { date: '2031-01-15' });
+    expect(refused.status).toBe(200);
+    // The refusal names the task that ends last (the chart patch names every task).
+    expect(refused.text).toMatch(/can.t move before[^<]*Ship the list/);
+    expect(await state(ids)).toMatchObject({ date: '2031-02-01', tasks: before });
+    expect(await postForm(page, `/milestones/${ids.milestone}/move/`, { date: '2031-01-20' })).toBe(200);
+    expect(await state(ids)).toMatchObject({ date: '2031-01-20', tasks: before });
+  });
+
+  test('a task leaving the project leaves its milestone; deleting a task only drops it from the list', async ({ appPage: page }) => {
+    const ids = await plan();
+    expect(await link(page, ids.a, ids.milestone)).toBe(200);
+    expect(await link(page, ids.b, ids.milestone)).toBe(200);
+    expect(await state(ids)).toMatchObject({ linked: ['Ship the list', 'Write the list'] });
+    const updates = `print(json.dumps(ActivityEvent.objects.filter(action='milestone.updated', entity_label='Checkpoint').count()))`;
+    const logged = await mcp.db(updates);
+    expect(await postForm(page, `/tasks/${ids.b}/update/`, { project_id: String(ids.other) })).toBe(200);
+    expect(await state(ids)).toMatchObject({ project: 'API Migration', date: '2031-02-01', linked: ['Write the list'] });
+    expect(await mcp.db(updates)).toBe(logged + 1);
+    expect(await postForm(page, `/tasks/${ids.a}/delete/`, {})).toBe(200);
+    expect(await state(ids)).toMatchObject({ project: 'API Migration', date: '2031-02-01', linked: [] });
+    // A milestone with tasks stays in their project.
+    expect(await link(page, ids.c, ids.milestone)).toBe(200);
+    expect(await postForm(page, `/milestones/${ids.milestone}/update/`, { project_id: String(ids.other) })).toBe(200);
+    expect(await state(ids)).toMatchObject({ project: 'API Migration', linked: ['Late addition'] });
+  });
+
+  test('tasks join milestones from the task drawer; the milestone drawer lists them read-only', async ({ appPage: page }) => {
+    const ids = await plan();
+    expect(await link(page, ids.a, ids.milestone)).toBe(200);
+    // The milestone side cannot link tasks.
+    expect(await postForm(page, `/milestones/${ids.milestone}/update/`, { task_id: String(ids.b) })).toBe(200);
+    expect(await state(ids)).toMatchObject({ linked: ['Write the list'] });
+    await page.reload();
+    const bar = page.locator(`#bar-${ids.b}`);
+    await bar.scrollIntoViewIfNeeded();
+    await bar.click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+    // A milestone that already has tasks is still offered.
+    await page.locator('#task-milestone-select').selectOption(String(ids.milestone));
+    await page.click('#task-popover button[type=submit]');
+    await expect(page.locator('#task-popover')).toHaveCount(0);
+    await expect.poll(async () => (await state(ids)).linked).toEqual(['Ship the list', 'Write the list']);
+
+    const milestone = page.locator(`#ms-${ids.milestone}`);
+    await milestone.scrollIntoViewIfNeeded();
+    await milestone.click();
+    const popover = page.locator('#milestone-popover');
+    await expect(popover).toBeVisible();
+    const list = popover.getByRole('list', { name: 'Tasks', exact: true });
+    await expect(list.getByRole('listitem')).toHaveText([/Write the list/, /Ship the list/]);
+    await expect(popover.getByRole('button', { name: /^Connect/ })).toHaveCount(0);
+    await expect(popover.locator('input[name=task_id]')).toHaveCount(0);
+    await list.getByRole('link', { name: 'Ship the list', exact: true }).click();
+    await expect(page.locator('#task-popover')).toBeVisible();
+  });
+
+  test('dragging a milestone stops at its latest task end', async ({ appPage: page }) => {
+    const milestone = page.locator('.milestone[data-title="v2 API beta"]');
+    const id = await milestone.getAttribute('data-milestone-id');
+    const task = page.locator('.bar', { hasText: 'Cutover and deprecation' });
+    const end = await task.getAttribute('data-end');
+    const shift = days => {
+      const d = new Date(`${end}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + days);
+      return d.toISOString().slice(0, 10);
+    };
+    expect(await postForm(page, `/milestones/${id}/move/`, { date: shift(7) })).toBe(200);
+    await page.reload();
+    await expect(milestone).toHaveAttribute('data-date', shift(7));
+    await expect(task).toHaveAttribute('data-end', end);
+    await milestone.scrollIntoViewIfNeeded();
+    const ppd = Number(await page.locator('#grid-scroll').getAttribute('data-px-per-day'));
+    const box = await milestone.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 - 10 * ppd, box.y + box.height / 2, { steps: 10 });
+    await page.mouse.up();
+    const dialog = page.locator('#milestone-move-dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.locator('textarea[name=reason]').fill('Pulled in to the work');
+    await dialog.getByRole('button', { name: 'Move milestone' }).click();
+    await expect(milestone).toHaveAttribute('data-date', end);
+    await expect(task).toHaveAttribute('data-end', end);
+  });
+
+  test('task changes that push a milestone requiring a reason need one', async ({ appPage: page }) => {
+    const ids = await plan();
+    await mcp.db(`Milestone.objects.filter(pk=${ids.milestone}).update(require_move_reason=True); print(json.dumps(True))`);
+    // Joining without pushing it needs no reason.
+    expect(await link(page, ids.a, ids.milestone)).toBe(200);
+    const refused = await postFormText(page, `/tasks/${ids.a}/resize/end/`, { end: '2031-02-05' });
+    expect(refused.text).toMatch(/Checkpoint[^<]*needs a reason/);
+    expect(await state(ids)).toMatchObject({ date: '2031-02-01', tasks: { 'Write the list': ['2031-01-05', '2031-01-12', 'API Migration'] } });
+    // Inside the buffer nothing is pushed, so no reason is needed.
+    expect(await postForm(page, `/tasks/${ids.a}/resize/end/`, { end: '2031-01-30' })).toBe(200);
+    expect(await state(ids)).toMatchObject({ date: '2031-02-01', tasks: { 'Write the list': ['2031-01-05', '2031-01-30', 'API Migration'] } });
+    expect(await postForm(page, `/tasks/${ids.a}/resize/end/`, { end: '2031-02-05', reason: 'Scope grew' })).toBe(200);
+    expect(await state(ids)).toMatchObject({ date: '2031-02-05' });
+    const reasons = await mcp.db(`print(json.dumps([e.metadata.get('reason') for e in ActivityEvent.objects.filter(action='milestone.moved', entity_label='Checkpoint').order_by('id')]))`);
+    expect(reasons).toEqual(['Scope grew']);
+    // Linking a later-ending task pushes it too.
+    const linking = await postFormText(page, `/tasks/${ids.c}/update/`, { milestone_id: String(ids.milestone) });
+    expect(linking.text).toMatch(/needs a reason/);
+    expect(await state(ids)).toMatchObject({ date: '2031-02-05', linked: ['Write the list'] });
+    expect(await postForm(page, `/tasks/${ids.c}/update/`, { milestone_id: String(ids.milestone), reason: 'Added the launch' })).toBe(200);
+    expect(await state(ids)).toMatchObject({ date: '2031-03-01', linked: ['Late addition', 'Write the list'] });
+    // MCP asks for the same reason.
+    const api = await mcp.setup(page);
+    const task = (await api.call('get_task', { ...api.scope, id: ids.c })).item;
+    const noReason = await api.raw('move_task', { ...api.scope, operation_id: mcp.randomUUID(), id: ids.c, if_match: task.revision, new_start: '2031-02-20' });
+    expect(JSON.stringify(noReason)).toContain('reason_required');
+    await api.mutate('move_task', { id: ids.c, if_match: task.revision, new_start: '2031-02-20', move_reason: 'Launch slipped' });
+    expect(await state(ids)).toMatchObject({ date: '2031-03-11' });
+  });
+
+  test('resizing a task past a milestone that requires a reason asks for one', async ({ appPage: page }) => {
+    await mcp.db(`Milestone.objects.filter(title='v2 API beta').update(require_move_reason=True); print(json.dumps(True))`);
+    await page.reload();
+    const milestone = page.locator('.milestone[data-title="v2 API beta"]');
+    const bar = page.locator('.bar', { hasText: 'Cutover and deprecation' });
+    const end = await bar.getAttribute('data-end');
+    const later = new Date(`${end}T00:00:00Z`);
+    later.setUTCDate(later.getUTCDate() + 3);
+    const ppd = Number(await page.locator('#grid-scroll').getAttribute('data-px-per-day'));
+    const dragEnd = async () => {
+      await bar.scrollIntoViewIfNeeded();
+      const handle = await bar.locator('.resize-end').boundingBox();
+      await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(handle.x + handle.width / 2 + 3 * ppd, handle.y + handle.height / 2, { steps: 6 });
+      await page.mouse.up();
+    };
+    const dialog = page.locator('#milestone-move-dialog');
+    await dragEnd();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('v2 API beta');
+    await dialog.getByRole('button', { name: 'Keep original date', exact: true }).click();
+    await expect(bar).toHaveAttribute('data-end', end);
+    await dragEnd();
+    await dialog.locator('textarea[name=reason]').fill('Cutover needs a soak week');
+    await dialog.getByRole('button', { name: 'Move milestone' }).click();
+    await expect(bar).toHaveAttribute('data-end', later.toISOString().slice(0, 10));
+    await expect(milestone).toHaveAttribute('data-date', later.toISOString().slice(0, 10));
+    const reasons = await mcp.db(`print(json.dumps([e.metadata.get('reason') for e in ActivityEvent.objects.filter(action='milestone.moved', entity_label='v2 API beta')]))`);
+    expect(reasons).toEqual(['Cutover needs a soak week']);
+  });
+
+  test('MCP links tasks to milestones from the task side only', async ({ appPage: page }) => {
+    const api = await mcp.setup(page);
+    const project = (await api.mutate('create_project', { name: 'Lists' })).item;
+    let a = (await api.mutate('create_task', { project_id: project.id, title: 'A', start: '2031-01-05', end: '2031-01-12' })).item;
+    let b = (await api.mutate('create_task', { project_id: project.id, title: 'B', start: '2031-01-10', end: '2031-01-20' })).item;
+    const created = await api.raw('create_milestone', { ...api.scope, operation_id: mcp.randomUUID(), project_id: project.id, task_id: a.id, title: 'Linked', date: '2031-02-01' });
+    expect(JSON.stringify(created)).toMatch(/unknown field/i);
+    let milestone = (await api.mutate('create_milestone', { project_id: project.id, title: 'Checkpoint', date: '2031-02-01' })).item;
+    expect(milestone.task_ids).toEqual([]);
+    expect(milestone).not.toHaveProperty('task_id');
+    a = (await api.mutate('update_task', { id: a.id, if_match: a.revision, milestone_id: milestone.id })).item;
+    b = (await api.mutate('update_task', { id: b.id, if_match: b.revision, milestone_id: milestone.id })).item;
+    milestone = (await api.call('get_milestone', { ...api.scope, id: milestone.id })).item;
+    expect(milestone.task_ids.sort((x, y) => x - y)).toEqual([a.id, b.id].sort((x, y) => x - y));
+    expect(milestone.date).toBe('2031-02-01');
+    const linking = await api.raw('update_milestone', { ...api.scope, operation_id: mcp.randomUUID(), id: milestone.id, if_match: milestone.revision, task_id: null });
+    expect(JSON.stringify(linking)).toMatch(/unknown field/i);
+    const early = await api.raw('update_milestone', { ...api.scope, operation_id: mcp.randomUUID(), id: milestone.id, if_match: milestone.revision, date: '2031-01-15' });
+    expect(JSON.stringify(early)).toContain('B');
+    expect((await api.call('get_milestone', { ...api.scope, id: milestone.id })).item.date).toBe('2031-02-01');
+    expect((await api.call('get_task', { ...api.scope, id: b.id })).item.end).toBe('2031-01-20');
   });
 });

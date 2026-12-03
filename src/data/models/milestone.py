@@ -2,19 +2,16 @@ from django.db import models
 
 
 class Milestone(models.Model):
-    """A zero-duration marker on the Gantt chart. Belongs to a project."""
+    """A zero-duration marker on the Gantt chart. Belongs to a project.
+
+    Its tasks (Task.milestone) are the work to finish before it. It never lies
+    before them: a task ending later pushes it out (actions.sync_milestones).
+    """
 
     project = models.ForeignKey(
         "data.Project",
         on_delete=models.CASCADE,
         related_name="milestones",
-    )
-    task = models.OneToOneField(
-        "data.Task",
-        on_delete=models.CASCADE,
-        related_name="milestone",
-        null=True,
-        blank=True,
     )
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")

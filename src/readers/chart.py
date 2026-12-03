@@ -66,11 +66,11 @@ def get_chart_state(workspace, *, project_id: int | None = None) -> ChartState:
             ).select_related("connection")),
             Prefetch(
                 "tasks",
-                queryset=Task.objects.order_by("start", "id").prefetch_related("assignees__teams"),
+                queryset=Task.objects.order_by("start", "id").select_related("milestone").prefetch_related("assignees__teams"),
             ),
             Prefetch(
                 "milestones",
-                queryset=Milestone.objects.select_related("task").order_by("date", "id"),
+                queryset=Milestone.objects.prefetch_related("tasks__assignees__teams").order_by("date", "id"),
             ),
         )
     )

@@ -1165,6 +1165,7 @@ html, body { height: 100%; }
   }
   .nano-toast .toast-action { @apply font-semibold underline underline-offset-2 whitespace-nowrap; }
   .nano-toast.success { @apply bg-success text-success-content; }
+  .nano-toast.error { @apply bg-error text-error-content; }
 
   .milestone-move-dialog {
     @apply m-auto w-[min(32rem,calc(100vw-2rem))] rounded-box border border-base-300
