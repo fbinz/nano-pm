@@ -6,8 +6,8 @@
 --   public roadmap flag, transfer between workspaces),
 --   Task (half-open date range [start, end), derived status, assignees),
 --   finish-to-start Dependency (cycle prevention, forward-only auto-cascade),
---   Milestone (free or task-linked, placeholder, move reasons, linked-milestone
---   sync), ProjectJournalEntry (notes, questions, decisions, updates, replies,
+--   Milestone (its list of tasks, placeholder, move reasons, pushed out by
+--   its tasks), ProjectJournalEntry (notes, questions, decisions, updates, replies,
 --   phase-change records).
 -- Excludes:
 --   - GitLab integration (gitlab_* fields, issue binding, completion sync,
@@ -111,13 +111,14 @@ entity Task {
     assignees: Set<workspace/Person>
     created_at: Timestamp
 
-    milestone: Milestone with task = this
+    milestone: Milestone?                -- the milestone this task counts toward
     predecessor_links: Dependency with successor = this
     successor_links: Dependency with predecessor = this
 
     duration: end - start
-    -- The task carries a linked milestone that may only move with a reason.
-    guards_milestone_move: milestone != null and milestone.require_move_reason
+    -- Ending this task at new_end would push its milestone, and that
+    -- milestone may only move with a reason.
+    pushes_guarded_milestone(new_end): milestone != null and milestone.require_move_reason and new_end > milestone.date
     -- Who may change this task: its project's leads, its assignees, or any
     -- workspace member while it has no assignees. The first two lines repeat
     -- Project.led_by: allium 3.7.2 reports unknownField when one entity's
@@ -154,13 +155,14 @@ entity Dependency {
     }
 }
 
--- A zero-duration marker on the chart. Either free (own date and project) or
--- linked to exactly one task, in which case it sits at that task's exclusive
--- end and follows the task's project. The exclusive end is the intended due
--- date: the moment the work is done, the start of the day after its last day.
+-- A zero-duration marker on the chart. It may collect a list of tasks of its
+-- own project: the work to be done before it, in no particular order. Each
+-- task counts toward at most one milestone. A milestone never lies before its
+-- tasks: it is pushed out to the latest task end (a task's exclusive end is
+-- the moment its work is done). Tasks ending earlier leave it where it is, so
+-- the gap is deliberate buffer. A milestone without tasks is free.
 entity Milestone {
     project: Project
-    task: Task?
     title: String
     description: String
     date: Timestamp
@@ -170,7 +172,9 @@ entity Milestone {
     is_placeholder: Boolean
     created_at: Timestamp
 
-    is_linked: task != null
+    tasks: Task with milestone = this
+
+    is_linked: tasks.count > 0
     has_default_content: title = config.default_milestone_title and is_blank(description)
 }
 
@@ -229,15 +233,15 @@ config {
 --   - Workspace PMs: reorder, transfer and delete projects; set a milestone's
 --     require_move_reason flag.
 --   - Project leads (Project.led_by): change the project.
---   - Task editors (Task.editable_by): change, move, resize, delete and link
---     their tasks. Moving a task into another project also needs lead rights
---     on that project. Multi-task moves and dependency changes need editor
---     rights on every task involved. Moving a task-linked milestone resizes
---     its task, so it needs editor rights on that task.
+--   - Task editors (Task.editable_by): change, move, resize and delete their
+--     tasks, and put them on or take them off a milestone of their project.
+--     Moving a task into another project also needs lead rights on that
+--     project. Multi-task moves and dependency changes need editor rights on
+--     every task involved.
 --   - Any member: create a project, delete a project they created while it is
 --     still empty, claim an unowned project, create tasks in any project,
---     create, edit, move, re-project, link, unlink or delete milestones in any
---     project, add journal entries and replies.
+--     create, edit, move, re-project or delete milestones in any project, add
+--     journal entries and replies. Moving a milestone never changes its tasks.
 -- The auto-cascade then moves downstream tasks whoever may edit them.
 
 -- ===== Projects ===========================================
@@ -468,8 +472,12 @@ rule UpdateTask {
     let wanted_end = end ?? task.end
     -- Clamp rather than reject: the end always stays at least one day after the start.
     let new_end = if wanted_end > new_start: wanted_end else: new_start + config.min_task_duration
-    -- A new end moves the linked milestone, which may need a reason.
-    requires: not task.guards_milestone_move or new_end = task.end or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    -- A task leaving its project leaves its milestone too (logged), so only
+    -- a task that stays can push its milestone, which may need a reason.
+    let previous_project = task.project
+    let linked = task.milestone
+    let leaves_project = target_project != null and target_project != previous_project
+    requires: leaves_project or not task.pushes_guarded_milestone(new_end) or length(trimmed(reason ?? "")) >= config.min_move_reason_length
     ensures:
         if title != null and not is_blank(title): task.title = trimmed(title)
         if description != null: task.description = description
@@ -477,47 +485,53 @@ rule UpdateTask {
         task.end = new_end
         if target_project != null: task.project = target_project
         if assignees != null: task.assignees = assignees
+    ensures:
+        if leaves_project and exists linked:
+            task.milestone = null
+            MilestoneSettingsChanged(milestone: linked, actor: actor)
     ensures: TaskUpdated(task: task, actor: actor)
     ensures: ScheduleChanged(space: task.project.workspace, actor: actor, directly_changed: {task}, move_reason: reason)
 }
 
--- Connect a task to an existing milestone from the task side. Never creates
--- or deletes milestones. The milestone then jumps to the task's end date.
+-- Put a task on a milestone's list, taking it off any previous one. Tasks
+-- join and leave milestones only from the task side. Never creates or deletes
+-- milestones. A task ending after the milestone pushes it out to the task's
+-- end, which needs a reason when the milestone requires one.
 rule LinkTaskToMilestone {
     when: LinkTaskToMilestone(task, milestone, reason?, actor)
     requires: task.editable_by(actor)
-    requires: milestone.project.workspace = task.project.workspace
-    requires: milestone.task = null or milestone.task = task
-    requires: milestone.task = null implies milestone.project = task.project
-    requires: not milestone.require_move_reason or milestone.date = task.end or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    requires: milestone.project = task.project
+    requires: not milestone.require_move_reason or task.end <= milestone.date or length(trimmed(reason ?? "")) >= config.min_move_reason_length
     let previous = task.milestone
+    ensures: task.milestone = milestone
     ensures:
         if exists previous and previous != milestone:
-            previous.task = null
-        milestone.task = task
+            MilestoneSettingsChanged(milestone: previous, actor: actor)
     ensures: MilestoneSettingsChanged(milestone: milestone, actor: actor)
     ensures: ScheduleChanged(space: task.project.workspace, actor: actor, directly_changed: {task}, move_reason: reason)
 }
 
+-- Taking a task off its milestone leaves the milestone's date as it is.
 rule UnlinkTaskMilestone {
     when: UnlinkTaskMilestone(task, actor)
     requires: task.editable_by(actor)
     let linked = task.milestone
     requires: exists linked
-    ensures: linked.task = null
+    ensures: task.milestone = null
     ensures: MilestoneSettingsChanged(milestone: linked, actor: actor)
 }
 
--- Slide a task; duration is preserved. Its linked milestone moves with it.
+-- Slide a task; duration is preserved. Sliding it past its milestone pushes
+-- the milestone out.
 rule MoveTask {
     when: MoveTask(task, new_start, reason?, actor)
     requires: task.editable_by(actor)
-    requires: not task.guards_milestone_move or new_start = task.start or length(trimmed(reason ?? "")) >= config.min_move_reason_length
-    let length = task.end - task.start
+    let span = task.end - task.start
+    requires: not task.pushes_guarded_milestone(new_start + span) or length(trimmed(reason ?? "")) >= config.min_move_reason_length
     let previous_start = task.start
     ensures:
         task.start = new_start
-        task.end = new_start + length
+        task.end = new_start + span
     ensures: TaskMoved(task: task, previous_start: previous_start, actor: actor)
     ensures: ScheduleChanged(space: task.project.workspace, actor: actor, directly_changed: {task}, move_reason: reason)
 }
@@ -529,7 +543,7 @@ rule MoveTasks {
     requires: tasks.all(t => t.project.workspace = space)
     requires: shift != 0.days
     -- One reason covers every guarded milestone in the selection.
-    requires: not tasks.any(t => t.guards_milestone_move) or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    requires: not tasks.any(t => t.pushes_guarded_milestone(t.end + shift)) or length(trimmed(reason ?? "")) >= config.min_move_reason_length
     ensures:
         for t in tasks:
             t.start = t.start + shift
@@ -542,7 +556,7 @@ rule ResizeTaskEnd {
     when: ResizeTaskEnd(task, new_end, reason?, actor)
     requires: task.editable_by(actor)
     let resulting_end = if new_end > task.start: new_end else: task.start + config.min_task_duration
-    requires: not task.guards_milestone_move or resulting_end = task.end or length(trimmed(reason ?? "")) >= config.min_move_reason_length
+    requires: not task.pushes_guarded_milestone(resulting_end) or length(trimmed(reason ?? "")) >= config.min_move_reason_length
     ensures: task.end = resulting_end
     ensures: TaskResized(task: task, actor: actor)
     ensures: ScheduleChanged(space: task.project.workspace, actor: actor, directly_changed: {task}, move_reason: reason)
@@ -556,18 +570,14 @@ rule ResizeTaskStart {
     ensures: ScheduleChanged(space: task.project.workspace, actor: actor)
 }
 
--- Deleting a task deletes its linked milestone (announced) and its links.
--- Successors are not pulled back.
+-- Deleting a task deletes its dependency links; successors are not pulled
+-- back. Its milestone loses it from its list but keeps its date, even when
+-- that was its last task; the task's own deletion entry is the only record.
 rule DeleteTask {
     when: DeleteTask(task, actor)
     requires: task.editable_by(actor)
     let space = task.project.workspace
     let task_title = task.title
-    let linked = task.milestone
-    ensures:
-        if exists linked:
-            MilestoneDeleted(project: linked.project, milestone_title: linked.title, actor: actor, announce: not linked.is_placeholder, milestone_key: identity(linked), last_state: snapshot_of(linked))
-            not exists linked
     ensures:
         for d in task.predecessor_links + task.successor_links:
             not exists d
@@ -606,14 +616,14 @@ rule RemoveDependency {
 -- later by exactly the overlap, keeping its duration. Pulling a task earlier
 -- or shortening it never moves anything.
 rule CascadeSchedule {
-    when: ScheduleChanged(space, actor, excluded_milestone?, directly_changed?, move_reason?)
+    when: ScheduleChanged(space, actor, directly_changed?, move_reason?)
     ensures:
         for t in Tasks where project.workspace = space:
             let shift = cascade_shift(t)
             if shift > 0.days:
                 t.start = t.start + shift
                 t.end = t.end + shift
-    ensures: ScheduleSettled(space: space, actor: actor, excluded_milestone: excluded_milestone, directly_changed: directly_changed, move_reason: move_reason)
+    ensures: ScheduleSettled(space: space, actor: actor, directly_changed: directly_changed, move_reason: move_reason)
 
     @guidance
         -- cascade_shift(t) is the least non-negative offset such that, after all
@@ -626,30 +636,23 @@ rule CascadeSchedule {
         -- and needs no reason for the milestones it moves.
 }
 
--- Task-linked milestones always sit at their task's exclusive end and in
--- their task's project. A direct move of a linked milestone (excluded_milestone)
--- reports its own change, with its reason, and is not reported again here.
--- Milestones of the tasks the actor changed (directly_changed) carry the
--- actor's reason; milestones moved only by the cascade carry none.
-rule SyncLinkedMilestones {
-    when: ScheduleSettled(space, actor, excluded_milestone?, directly_changed?, move_reason?)
-    for m in Milestones where task != null and task.project.workspace = space and (date != task.end or project != task.project):
+-- A milestone never lies before its tasks: whenever one of them now ends
+-- later, the milestone is pushed out to the latest end (latest_end, a black
+-- box: the latest end among the given tasks). Pulling tasks earlier leaves it
+-- where it is. Milestones pushed by a task the actor changed (directly_changed)
+-- carry the actor's reason; those pushed only by the cascade carry none.
+rule PushMilestonesOutByTheirTasks {
+    when: ScheduleSettled(space, actor, directly_changed?, move_reason?)
+    for m in Milestones where project.workspace = space and tasks.any(t => t.end > date):
         let previous_date = m.date
-        let previous_project = m.project
-        ensures:
-            m.date = m.task.end
-            m.project = m.task.project
-        ensures:
-            if (excluded_milestone = null or m != excluded_milestone) and m.date != previous_date:
-                MilestoneMoved(
-                    milestone: m,
-                    previous_date: previous_date,
-                    move_reason: if directly_changed != null and m.task in directly_changed: truncated(trimmed(move_reason ?? ""), config.max_move_reason_length) else: null,
-                    actor: actor,
-                    announce: not m.is_placeholder
-                )
-            if (excluded_milestone = null or m != excluded_milestone) and m.project != previous_project:
-                MilestoneProjectChanged(milestone: m, previous_project: previous_project, actor: actor, announce: not m.is_placeholder)
+        ensures: m.date = latest_end(m.tasks)
+        ensures: MilestoneMoved(
+            milestone: m,
+            previous_date: previous_date,
+            move_reason: if directly_changed != null and m.tasks.any(t => t in directly_changed): truncated(trimmed(move_reason ?? ""), config.max_move_reason_length) else: null,
+            actor: actor,
+            announce: not m.is_placeholder
+        )
 }
 
 -- ===== Milestones =========================================
@@ -660,7 +663,6 @@ rule CreateMilestone {
     ensures:
         let milestone = Milestone.created(
             project: project,
-            task: null,
             title: if is_blank(title): "Milestone" else: trimmed(title),
             description: "",
             date: date,
@@ -691,10 +693,12 @@ rule EditMilestoneDetails {
 -- Moving a milestone that requires a reason needs a reason of at least
 -- min_move_reason_length characters (enforced at the interface boundary).
 -- Reasons are recorded with the move, truncated to max_move_reason_length.
-rule MoveFreeMilestone {
+-- A milestone cannot move before its latest task end, and moving it never
+-- changes its tasks.
+rule MoveMilestone {
     when: MoveMilestone(milestone, new_date, reason?, actor)
     requires: milestone.project.workspace.has_member(actor)
-    requires: milestone.task = null
+    requires: milestone.tasks.all(t => t.end <= new_date)
     requires: not milestone.require_move_reason or length(trimmed(reason ?? "")) >= config.min_move_reason_length
     let previous_date = milestone.date
     ensures: milestone.date = new_date
@@ -702,67 +706,23 @@ rule MoveFreeMilestone {
         if milestone.date != previous_date:
             MilestoneMoved(milestone: milestone, previous_date: previous_date, move_reason: truncated(trimmed(reason ?? ""), config.max_move_reason_length), actor: actor, announce: not milestone.is_placeholder)
     ensures: MilestoneEdited(milestone: milestone, actor: actor)
+
+    @guidance
+        -- On the chart a drag stops at the latest task end; a typed earlier
+        -- date is refused with a message naming the task that ends last.
 }
 
--- Moving a linked milestone resizes its task's end (keeping at least one day)
--- and cascades; the milestone lands on the task's new end.
-rule MoveLinkedMilestone {
-    when: MoveMilestone(milestone, new_date, reason?, actor)
-    requires: milestone.task.editable_by(actor)
-    requires: milestone.task != null
-    requires: not milestone.require_move_reason or length(trimmed(reason ?? "")) >= config.min_move_reason_length
-    let task = milestone.task
-    let previous_date = milestone.date
-    let new_end = if new_date > task.start: new_date else: task.start + config.min_task_duration
-    ensures:
-        task.end = new_end
-        milestone.date = new_end
-        milestone.project = task.project
-    ensures:
-        if milestone.date != previous_date:
-            MilestoneMoved(milestone: milestone, previous_date: previous_date, move_reason: truncated(trimmed(reason ?? ""), config.max_move_reason_length), actor: actor, announce: not milestone.is_placeholder)
-    ensures: ScheduleChanged(space: task.project.workspace, actor: actor, excluded_milestone: milestone)
-    ensures: MilestoneEdited(milestone: milestone, actor: actor)
-}
-
--- Only free milestones change project directly; linked ones follow their task.
+-- A milestone with tasks stays in their project; take them off it first.
 rule ChangeMilestoneProject {
     when: ChangeMilestoneProject(milestone, project, actor)
-    -- The actor must lead both the milestone's current and its new project.
     requires: milestone.project.workspace.has_member(actor)
-    requires: milestone.task = null
+    requires: not milestone.is_linked
     requires: project.workspace = milestone.project.workspace
     let previous_project = milestone.project
     ensures: milestone.project = project
     ensures:
         if project != previous_project:
             MilestoneProjectChanged(milestone: milestone, previous_project: previous_project, actor: actor, announce: not milestone.is_placeholder)
-    ensures: MilestoneEdited(milestone: milestone, actor: actor)
-}
-
--- Connect from the milestone side: only to a task in the same project whose
--- end already equals the milestone date and that has no milestone yet.
--- Like linking from the task side (LinkTaskToMilestone), the milestone then
--- jumps to the task's end date, with a reason if it requires one.
-rule LinkMilestoneToTask {
-    when: LinkMilestoneToTask(milestone, task, reason?, actor)
-    requires: milestone.project.workspace.has_member(actor)
-    requires: task.project = milestone.project
-    requires: not exists task.milestone
-    requires: not milestone.require_move_reason or milestone.date = task.end or length(trimmed(reason ?? "")) >= config.min_move_reason_length
-    ensures: milestone.task = task
-    ensures: MilestoneSettingsChanged(milestone: milestone, actor: actor)
-    ensures: MilestoneEdited(milestone: milestone, actor: actor)
-    ensures: ScheduleChanged(space: task.project.workspace, actor: actor, directly_changed: {task}, move_reason: reason)
-}
-
--- Unlinking keeps the milestone's current date and project.
-rule UnlinkMilestoneFromTask {
-    when: UnlinkMilestoneFromTask(milestone, actor)
-    requires: milestone.project.workspace.has_member(actor)
-    requires: milestone.task != null
-    ensures: milestone.task = null
-    ensures: MilestoneSettingsChanged(milestone: milestone, actor: actor)
     ensures: MilestoneEdited(milestone: milestone, actor: actor)
 }
 
@@ -895,15 +855,10 @@ invariant DependenciesAcyclic {
         not has_dependency_path(d.successor, d.predecessor)
 }
 
-invariant LinkedMilestoneFollowsTask {
+-- A milestone collects only tasks of its own project and never lies before them.
+invariant MilestoneNotBeforeItsTasks {
     for m in Milestones:
-        m.task != null implies (m.date = m.task.end and m.project = m.task.project)
-}
-
-invariant OneMilestonePerTask {
-    for a in Milestones:
-        for b in Milestones:
-            (a != b and a.task != null) implies a.task != b.task
+        m.tasks.all(t => t.project = m.project and t.end <= m.date)
 }
 
 invariant AssigneesBelongToWorkspace {
@@ -965,6 +920,13 @@ surface PlanningChart {
                 milestone.date
                 milestone.is_linked
                 milestone.require_move_reason
+                -- The milestone drawer lists its tasks, read-only; each opens
+                -- the task.
+                for task in milestone.tasks:
+                    task.title
+                    task.start
+                    task.end
+                    task.status
 
     provides:
         CreateProject(space, name, at_top, member)
@@ -997,10 +959,8 @@ surface PlanningChart {
             for milestone in project.milestones:
                 EditMilestoneDetails(milestone, title, description, member)
                 MoveMilestone(milestone, new_date, reason, member)
-                    when milestone.task = null or milestone.task.editable_by(member)
                 ChangeMilestoneProject(milestone, target_project, member)
-                LinkMilestoneToTask(milestone, task, reason, member)
-                UnlinkMilestoneFromTask(milestone, member)
+                    when not milestone.is_linked
                 DeleteMilestone(milestone, member)
             for entry in project.top_level_entries:
                 ReplyToJournalEntry(entry, body, member)
@@ -1031,8 +991,7 @@ surface MilestoneMoveReasonPrompt {
     provides:
         for milestone in milestones:
             MoveMilestone(milestone, new_date, reason, member)
-                when (milestone.task = null or milestone.task.editable_by(member))
-                    and (milestone.require_move_reason or space.prompt_milestone_move_reason)
+                when milestone.require_move_reason or space.prompt_milestone_move_reason
 
     @guarantee RequiredReasonAlwaysRequested
         -- When the milestone requires a reason, the dialog is shown and cannot be

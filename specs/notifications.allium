@@ -917,8 +917,7 @@ rule MilestoneSettingsChangeRecorded {
     )
 }
 
--- Emitted for direct deletion and for deletion via the linked task or the
--- whole project.
+-- Emitted for direct deletion and for deletion with the whole project.
 rule MilestoneDeletionRecorded {
     when: planning/MilestoneDeleted(project, milestone_title, actor, announce, milestone_key, last_state)
     ensures: ActivityEvent.created(
@@ -1583,8 +1582,8 @@ surface PublicRoadmap {
 
     @guarantee NoPrivateDetails
         -- Shows only listed projects (name, description, responsible people's
-        -- names) and their milestones (title, description, date; a linked
-        -- milestone's date is its task's end) with the public history.
+        -- names) and their milestones (title, description, date) with the
+        -- public history.
         -- Never task details, assignees, actors, account identifiers, follower
         -- addresses of others, or browser keys.
 
